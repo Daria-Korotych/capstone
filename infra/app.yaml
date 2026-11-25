@@ -1,0 +1,188 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: kv application - coordinator and two shards on EC2 in a public subnet (ADR 0008)
+
+Parameters:
+  ImageTag:
+    Type: String
+  ImageRepo:
+    Type: String
+    Default: ghcr.io/daria-korotych/capstone
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t2.micro, t3.micro, t3.small, t3.medium, t2.medium]
+  OperatorCidr:
+    Type: String
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/([1-9]|[12]\d|3[0-2])$'
+  CiCidr:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^(\d{1,3}\.){3}\d{1,3}/([1-9]|[12]\d|3[0-2])$'
+  Owner:
+    Type: String
+
+Conditions:
+  HasCiCidr: !Not [!Equals [!Ref CiCidr, '']]
+
+Resources:
+  CoordinatorSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: kv coordinator
+      VpcId: !ImportValue kv-network-VpcId
+      Tags:
+        - { Key: Name, Value: kv-dev-coordinator-sg }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m2 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  ShardSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: kv shards
+      VpcId: !ImportValue kv-network-VpcId
+      Tags:
+        - { Key: Name, Value: kv-dev-shard-sg }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m2 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  CoordinatorFromOperator:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref CoordinatorSg, IpProtocol: tcp, FromPort: 8080, ToPort: 8080, CidrIp: !Ref OperatorCidr }
+  CoordinatorFromCi:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasCiCidr
+    Properties: { GroupId: !Ref CoordinatorSg, IpProtocol: tcp, FromPort: 8080, ToPort: 8080, CidrIp: !Ref CiCidr }
+  CoordinatorFromShards:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref CoordinatorSg, IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref ShardSg }
+  CoordinatorSsh:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref CoordinatorSg, IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref OperatorCidr }
+  ShardFromCoordinator:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref ShardSg, IpProtocol: tcp, FromPort: 8081, ToPort: 8081, SourceSecurityGroupId: !Ref CoordinatorSg }
+  ShardSsh:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref ShardSg, IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref OperatorCidr }
+
+  CoordinatorLt:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+        InstanceType: !Ref InstanceType
+        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            Groups: [!Ref CoordinatorSg]
+            SubnetId: !ImportValue kv-network-PublicSubnet1Id
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            docker run -d --restart=always --name kv -p 8080:8080 -v kvdata:/data \
+              -e KV_ROLE=coordinator -e KV_MODE=sharded -e KV_PORT=8080 \
+              ${ImageRepo}:${ImageTag}
+  Coordinator:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref CoordinatorLt
+        Version: !GetAtt CoordinatorLt.LatestVersionNumber
+      Tags:
+        - { Key: Name, Value: kv-dev-coordinator }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m2 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  Shard1Lt:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+        InstanceType: !Ref InstanceType
+        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            Groups: [!Ref ShardSg]
+            SubnetId: !ImportValue kv-network-PublicSubnet1Id
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            TOKEN=$(curl -fsX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            IP=$(curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+            docker run -d --restart=always --name kv -p 8081:8081 \
+              -e KV_ROLE=shard -e KV_PORT=8081 -e KV_SHARD_ID=shard-1 \
+              -e KV_ADVERTISE_URL=http://$IP:8081 \
+              -e KV_COORDINATOR_URL=http://${Coordinator.PrivateIp}:8080 \
+              ${ImageRepo}:${ImageTag}
+  Shard1:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref Shard1Lt
+        Version: !GetAtt Shard1Lt.LatestVersionNumber
+      Tags:
+        - { Key: Name, Value: kv-dev-shard-1 }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m2 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  Shard2Lt:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+        InstanceType: !Ref InstanceType
+        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            Groups: [!Ref ShardSg]
+            SubnetId: !ImportValue kv-network-PublicSubnet1Id
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            TOKEN=$(curl -fsX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            IP=$(curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+            docker run -d --restart=always --name kv -p 8081:8081 \
+              -e KV_ROLE=shard -e KV_PORT=8081 -e KV_SHARD_ID=shard-2 \
+              -e KV_ADVERTISE_URL=http://$IP:8081 \
+              -e KV_COORDINATOR_URL=http://${Coordinator.PrivateIp}:8080 \
+              ${ImageRepo}:${ImageTag}
+  Shard2:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref Shard2Lt
+        Version: !GetAtt Shard2Lt.LatestVersionNumber
+      Tags:
+        - { Key: Name, Value: kv-dev-shard-2 }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m2 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+Outputs:
+  CoordinatorUrl:
+    Value: !Sub 'http://${Coordinator.PublicIp}:8080'
+  CoordinatorPublicIp:
+    Value: !GetAtt Coordinator.PublicIp
+  ShardIds:
+    Value: shard-1,shard-2
