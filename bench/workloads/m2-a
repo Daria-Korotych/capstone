@@ -1,0 +1,20 @@
+# YCSB core workload A. Headline: point reads and writes both go through the router, zipfian makes hot keys.
+# Workload E is excluded: scan is not supported by the API.
+recordcount=100000
+operationcount=200000
+workload=site.ycsb.workloads.CoreWorkload
+table=usertable
+
+fieldcount=10
+fieldlength=100
+readallfields=true
+writeallfields=false
+
+readproportion=0.5
+updateproportion=0.5
+scanproportion=0
+insertproportion=0
+
+requestdistribution=zipfian
+
+hdrhistogram.percentiles=50,95,99

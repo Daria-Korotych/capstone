@@ -1,0 +1,19 @@
+# YCSB core workload C: read only, zipfian. Read-path baseline next to workload A.
+# Workload E is excluded: scan is not supported by the API.
+recordcount=100000
+operationcount=200000
+workload=site.ycsb.workloads.CoreWorkload
+table=usertable
+
+fieldcount=10
+fieldlength=100
+readallfields=true
+
+readproportion=1
+updateproportion=0
+scanproportion=0
+insertproportion=0
+
+requestdistribution=zipfian
+
+hdrhistogram.percentiles=50,95,99

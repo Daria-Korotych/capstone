@@ -187,3 +187,9 @@ Outputs:
     Value: !GetAtt Coordinator.PublicIp
   ShardIds:
     Value: shard-1,shard-2
+  CoordinatorPrivateIp:
+    Value: !GetAtt Coordinator.PrivateIp
+  CoordinatorSgId:
+    Value: !Ref CoordinatorSg
+    Export:
+      Name: kv-app-CoordinatorSgId
