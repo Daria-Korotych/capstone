@@ -1,0 +1,75 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Full commit SHA of an image already pushed by CI
+        required: true
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  OWNER: korotych
+  IMAGE_TAG: ${{ inputs.image_tag || github.event.workflow_run.head_sha }}
+
+jobs:
+  deploy:
+    # workflow_run must come from a push to main in this repository: a fork PR from a branch named main also yields a green ci run.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate image tag
+        run: |
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::image_tag must be a full 40-hex commit SHA"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.IMAGE_TAG }}
+      - name: Require OPERATOR_CIDR
+        env:
+          OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+        run: |
+          [ -n "$OPERATOR_CIDR" ] || { echo "::error::OPERATOR_CIDR secret is empty: run scripts/push-session-creds.sh"; exit 1; }
+      - id: aws
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - name: Explain credential failure
+        if: failure() && steps.aws.outcome == 'failure'
+        run: |
+          echo "::error::Sandbox credentials expired: start a session and run scripts/push-session-creds.sh"
+          exit 1
+      - name: Check sandbox session
+        run: |
+          aws sts get-caller-identity >/dev/null || { echo "::error::Sandbox credentials expired: start a session and run scripts/push-session-creds.sh"; exit 1; }
+      - run: scripts/deploy-network.sh "$OWNER"
+      - name: Deploy app
+        env:
+          OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+        run: |
+          IP=$(curl -sf --max-time 5 https://checkip.amazonaws.com | tr -d '[:space:]' || true)
+          [ -n "$IP" ] || { echo "::error::cannot detect runner IP"; exit 1; }
+          # stdout carries CoordinatorUrl, which must not reach the public log.
+          scripts/deploy-app.sh "$OWNER" "$IMAGE_TAG" "$IP/32" >/dev/null
+      - run: scripts/verify-app.sh

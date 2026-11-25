@@ -19,6 +19,12 @@ scripts/deploy-network.sh <Owner>
 
 Creates or updates the `kv-network` stack from `infra/network.yaml`, tagged `Project=capstone-kv`, `Milestone=m1`, `Owner=<Owner>`. Re-running it on an existing stack is a no-op.
 
+## Deploy
+
+1. Start Lab, then `pbpaste > ~/.aws/credentials`.
+2. `scripts/push-session-creds.sh`
+3. Merge to `main` (deploys automatically), or run the "Deploy" workflow with an image SHA.
+
 ## Verify
 
 ```sh

@@ -4,6 +4,7 @@ Description: kv application - coordinator and two shards on EC2 in a public subn
 Parameters:
   ImageTag:
     Type: String
+    AllowedPattern: '^[0-9a-f]{40}$'
   ImageRepo:
     Type: String
     Default: ghcr.io/daria-korotych/capstone

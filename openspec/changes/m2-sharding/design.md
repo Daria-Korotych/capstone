@@ -40,7 +40,7 @@
 
 ### Decision: Креденшели CI
 
-Тимчасові креденшели пісочниці (access key, secret, session token) копіюються в GitHub Actions secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` скриптом `scripts/push-session-creds.sh` на початку кожної сесії пісочниці. Той самий скрипт виставляє GitHub variable `OPERATOR_CIDR` (поточна IP оператора `/32`) для параметра стеку `OperatorCidr`. Перший крок deploy-job — `aws sts get-caller-identity`; якщо креденшели протухли, job падає з чітким повідомленням. OIDC і CodePipeline відкинуто: пісочниця забороняє `iam:CreateRole` (ADR-0009).
+Тимчасові креденшели пісочниці (access key, secret, session token) копіюються в GitHub Actions secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` скриптом `scripts/push-session-creds.sh` на початку кожної сесії пісочниці. Той самий скрипт виставляє GitHub secret `OPERATOR_CIDR` (поточна IP оператора `/32`) для параметра стеку `OperatorCidr`. Перший крок deploy-job — `aws sts get-caller-identity`; якщо креденшели протухли, job падає з чітким повідомленням. OIDC і CodePipeline відкинуто: пісочниця забороняє `iam:CreateRole` (ADR-0009).
 
 ### Decision: Помилки шардів
 
@@ -64,7 +64,7 @@
 ## Risks / Trade-offs
 
 - [Зміна кільця втрачає доступ до ключів] → задокументовано як non-goal; тест фіксує, яка частка ключів змінює власника.
-- [Публічні IP шардів] → Security Group шардів лише від SG coordinator; порт 8080 coordinator — від SG шардів (реєстрація і heartbeat на приватну IP), з `OperatorCidr` (обов'язковий параметр без значення за замовчуванням: локальний деплой-скрипт передає `/32` того, хто викликає, CI читає GitHub variable `OPERATOR_CIDR`, яку виставляє `scripts/push-session-creds.sh`) і з `CiCidr` (необов'язковий; deploy-job передає `/32` раннера для smoke-тесту); 8081 шарда — лише від SG coordinator; API без автентифікації (non-goal), тож відкритий для цих CIDR порт coordinator — прийнятий ризик навчального середовища.
+- [Публічні IP шардів] → Security Group шардів лише від SG coordinator; порт 8080 coordinator — від SG шардів (реєстрація і heartbeat на приватну IP), з `OperatorCidr` (обов'язковий параметр без значення за замовчуванням: локальний деплой-скрипт передає `/32` того, хто викликає, CI читає GitHub secret `OPERATOR_CIDR`, який виставляє `scripts/push-session-creds.sh`) і з `CiCidr` (необов'язковий; deploy-job передає `/32` раннера для smoke-тесту); 8081 шарда — лише від SG coordinator; API без автентифікації (non-goal), тож відкритий для цих CIDR порт coordinator — прийнятий ризик навчального середовища.
 - [t3.micro: CPU credits закінчуються під навантаженням] → прогін YCSB записує режим кредитів; тривалі прогони не змішуються з тестом на довжину.
 - [Дані в пам'яті втрачаються при заміні інстанса під час деплою] → очікувано до M3; пайплайн не гарантує збереження даних.
 - [Heartbeat без перевірки живості] → шард, що впав, лишається в кільці, запити до нього дають 502; після зупинки шарда його прибирають через `DELETE /shards/{id}`; видалення тривке, бо heartbeat більше не приходить.
