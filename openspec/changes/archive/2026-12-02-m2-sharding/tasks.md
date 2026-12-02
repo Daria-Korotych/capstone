@@ -28,7 +28,7 @@
 
 - [x] 5.1 Написати `Dockerfile` (один образ, ролі `coordinator` і `shard`); перевірка: обидві ролі стартують з одного образу
 - [x] 5.2 Написати `infra/app.yaml` (стек `kv-app`); перевірка: `cfn-lint` без помилок, change set створено до деплою
-- [ ] 5.3 Налаштувати GitHub Actions: lint, тести, збірка образу в GHCR з тегом SHA, деплой стеку; перевірка: зелений прогін на коміті і `GET /health` після деплою
+- [x] 5.3 Налаштувати GitHub Actions: lint, тести, збірка образу в GHCR з тегом SHA, деплой стеку; перевірка: зелений прогін на коміті і `GET /health` після деплою
 - [x] 5.4 [оператор] На початку кожної сесії пісочниці запустити `scripts/push-session-creds.sh` (секрети `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` і `OPERATOR_CIDR`, ADR-0009)
 
 ## 6. Бенчмарк (benchmark)

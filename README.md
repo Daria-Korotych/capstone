@@ -92,7 +92,7 @@ Read-only access is defined in `infra/iam.yaml`: the `ReadOnlyPolicy` policy and
 - CI/CD in [.github/workflows/](.github/workflows/): [ADR-0009](docs/adr/0009-ci-cd.md).
 - YCSB baseline: [docs/m2/benchmark.md](docs/m2/benchmark.md).
 - AI critique: [docs/m2/ai-critique.md](docs/m2/ai-critique.md); sandbox probes: [docs/m2/probes.md](docs/m2/probes.md).
-- OpenSpec change: [openspec/changes/m2-sharding](openspec/changes/m2-sharding).
+- OpenSpec change: [openspec/changes/archive/2026-12-02-m2-sharding](openspec/changes/archive/2026-12-02-m2-sharding).
 
 ## What changed in M1
 
