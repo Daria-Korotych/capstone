@@ -1,6 +1,8 @@
 # Capstone
 
-A light DynamoDB-like key-value store capstone for Cloud Architectures 2026/27. Infrastructure is CloudFormation, deployed into the AWS Academy sandbox.
+A light DynamoDB-like key-value store for Cloud Architectures 2026/27. A coordinator routes table/item requests to 2 in-memory shards via a consistent-hashing ring (Python 3.12 + FastAPI, one Docker image).
+Runs on EC2 via CloudFormation in the AWS Academy sandbox; GitHub Actions does CI/CD.
+Docs: [architecture](docs/m2/architecture.md), [API contract](api/openapi.yaml).
 
 ## Prerequisites
 
@@ -11,26 +13,37 @@ A light DynamoDB-like key-value store capstone for Cloud Architectures 2026/27. 
 
 A sandbox session lasts 3 hours, and project resources do not survive the end of a session: after End Lab and a new Start Lab, `kv-network` was gone (`docs/sandbox.md`, run 2026-11-12T20:25:23Z). Run the deploy below at the start of every session.
 
-## Bring it up
+## Run locally
 
 ```sh
-scripts/deploy-network.sh <Owner>
+docker compose up --build -d
+scripts/smoke.sh http://localhost:8080   # expect SMOKE OK
+.venv/bin/pytest -q                      # tests
 ```
 
-Creates or updates the `kv-network` stack from `infra/network.yaml`, tagged `Project=capstone-kv`, `Milestone=m1`, `Owner=<Owner>`. Re-running it on an existing stack is a no-op.
+## Bring it up
+
+1. Start Lab, then `pbpaste > ~/.aws/credentials`.
+2. `scripts/deploy-network.sh <Owner>` creates or updates `kv-network` from `infra/network.yaml` (tags `Project=capstone-kv`, `Milestone=m1`, `Owner=<Owner>`); re-running is a no-op.
 
 ## Deploy
 
-1. Start Lab, then `pbpaste > ~/.aws/credentials`.
-2. `scripts/push-session-creds.sh`
-3. Merge to `main` (deploys automatically), or run the "Deploy" workflow with an image SHA.
+App stack `kv-app` (`infra/app.yaml`), either way:
+
+1. CI: `scripts/push-session-creds.sh`, then merge to `main` (deploys automatically) or run the "Deploy" workflow with an image SHA.
+2. Manual: `scripts/deploy-app.sh <Owner> <ImageTag>`
 
 ## Verify
 
 ```sh
 scripts/verify-network.sh   # 11 checks, expect 11 PASS
-scripts/m1/verify-iam.sh       # lints infra/iam.yaml and checks it against the IAM policy simulator, expect all PASS
+scripts/verify-app.sh       # 8 checks, expect all PASS
+scripts/m1/verify-iam.sh    # lints infra/iam.yaml and checks it against the IAM policy simulator, expect all PASS
 ```
+
+## Benchmark
+
+`scripts/run-bench.sh <Owner>` (needs a deployed `kv-app`; creates and deletes `kv-bench`) writes raw output to `docs/m2/evidence/bench/<timestamp>/`; analysis: [docs/m2/benchmark.md](docs/m2/benchmark.md).
 
 ## Network
 
@@ -70,6 +83,16 @@ Read-only access is defined in `infra/iam.yaml`: the `ReadOnlyPolicy` policy and
 ## CI
 
 `.github/workflows/ci.yml` runs ruff, pytest, cfn-lint, OpenAPI and OpenSpec validation, then builds the image and pushes `ghcr.io/daria-korotych/capstone:<sha>` on `main` or manual run (pushes touching only `*.md`, `docs/`, `openspec/` skip CI, so no deploy). After the first push, make the package public once: GitHub → Packages → capstone → Package settings → Change visibility.
+
+## What changed in M2
+
+- API contract: [api/openapi.yaml](api/openapi.yaml), [ADR-0005](docs/adr/0005-api-protocol.md).
+- Coordinator, shards and hash ring in [src/kv/](src/kv/): [ADR-0006](docs/adr/0006-hash-function-and-vnodes.md), [ADR-0007](docs/adr/0007-partition-key-strategy.md).
+- App stack [infra/app.yaml](infra/app.yaml): [architecture](docs/m2/architecture.md), [ADR-0008](docs/adr/0008-compute-and-exposure.md).
+- CI/CD in [.github/workflows/](.github/workflows/): [ADR-0009](docs/adr/0009-ci-cd.md).
+- YCSB baseline: [docs/m2/benchmark.md](docs/m2/benchmark.md).
+- AI critique: [docs/m2/ai-critique.md](docs/m2/ai-critique.md); sandbox probes: [docs/m2/probes.md](docs/m2/probes.md).
+- OpenSpec change: [openspec/changes/m2-sharding](openspec/changes/m2-sharding).
 
 ## What changed in M1
 
