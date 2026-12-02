@@ -5,7 +5,7 @@ Coordinator and 2 shards in one AZ, public subnet. Decision and reasons: [ADR-00
 ```mermaid
 flowchart TB
     Op((Operator<br/>OperatorCidr))
-    CI((GitHub runner<br/>CiCidr))
+    CI((GitHub runner<br/>CiCidr, during deploy only))
     IGW[Internet Gateway]
     subgraph VPC["VPC 10.20.0.0/16"]
         subgraph AZA["us-east-1a"]

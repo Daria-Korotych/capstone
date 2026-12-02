@@ -69,7 +69,7 @@ Read-only access is defined in `infra/iam.yaml`: the `ReadOnlyPolicy` policy and
 
 ## CI
 
-`.github/workflows/ci.yml` runs ruff, pytest, cfn-lint, OpenAPI and OpenSpec validation, then builds the image and pushes `ghcr.io/daria-korotych/capstone:<sha>` on `main` or manual run. After the first push, make the package public once: GitHub → Packages → capstone → Package settings → Change visibility.
+`.github/workflows/ci.yml` runs ruff, pytest, cfn-lint, OpenAPI and OpenSpec validation, then builds the image and pushes `ghcr.io/daria-korotych/capstone:<sha>` on `main` or manual run (pushes touching only `*.md`, `docs/`, `openspec/` skip CI, so no deploy). After the first push, make the package public once: GitHub → Packages → capstone → Package settings → Change visibility.
 
 ## What changed in M1
 

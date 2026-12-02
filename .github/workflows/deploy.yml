@@ -64,7 +64,8 @@ jobs:
         run: |
           aws sts get-caller-identity >/dev/null || { echo "::error::Sandbox credentials expired: start a session and run scripts/push-session-creds.sh"; exit 1; }
       - run: scripts/deploy-network.sh "$OWNER"
-      - name: Deploy app
+      - id: deploy
+        name: Deploy app
         env:
           OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
         run: |
@@ -73,3 +74,11 @@ jobs:
           # stdout carries CoordinatorUrl, which must not reach the public log.
           scripts/deploy-app.sh "$OWNER" "$IMAGE_TAG" "$IP/32" >/dev/null
       - run: scripts/verify-app.sh
+      - name: Close CI access
+        # Skipped only when Deploy app never ran; if it failed midway the rule may exist, so still close it. Reruns the same ImageTag without CiCidr: rule removed, no instance replacement.
+        if: always() && steps.deploy.outcome != 'skipped'
+        env:
+          OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+        run: |
+          # stdout carries CoordinatorUrl, which must not reach the public log.
+          scripts/deploy-app.sh "$OWNER" "$IMAGE_TAG" >/dev/null
