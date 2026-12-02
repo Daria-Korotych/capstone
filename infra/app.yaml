@@ -86,11 +86,19 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash
             set -euxo pipefail
+            PULL_ATTEMPTS=10
+            PULL_DELAY_S=15
+            IMAGE=${ImageRepo}:${ImageTag}
             dnf install -y docker
             systemctl enable --now docker
+            for i in $(seq "$PULL_ATTEMPTS"); do
+              docker pull "$IMAGE" && break
+              [ "$i" -lt "$PULL_ATTEMPTS" ] || exit 1
+              sleep "$PULL_DELAY_S"
+            done
             docker run -d --restart=always --name kv -p 8080:8080 -v kvdata:/data \
               -e KV_ROLE=coordinator -e KV_MODE=sharded -e KV_PORT=8080 \
-              ${ImageRepo}:${ImageTag}
+              $IMAGE
   Coordinator:
     Type: AWS::EC2::Instance
     Properties:
@@ -120,15 +128,25 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash
             set -euxo pipefail
+            PULL_ATTEMPTS=10
+            PULL_DELAY_S=15
+            IMAGE=${ImageRepo}:${ImageTag}
             dnf install -y docker
             systemctl enable --now docker
+            set +x
             TOKEN=$(curl -fsX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
             IP=$(curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+            set -x
+            for i in $(seq "$PULL_ATTEMPTS"); do
+              docker pull "$IMAGE" && break
+              [ "$i" -lt "$PULL_ATTEMPTS" ] || exit 1
+              sleep "$PULL_DELAY_S"
+            done
             docker run -d --restart=always --name kv -p 8081:8081 \
               -e KV_ROLE=shard -e KV_PORT=8081 -e KV_SHARD_ID=shard-1 \
               -e KV_ADVERTISE_URL=http://$IP:8081 \
               -e KV_COORDINATOR_URL=http://${Coordinator.PrivateIp}:8080 \
-              ${ImageRepo}:${ImageTag}
+              $IMAGE
   Shard1:
     Type: AWS::EC2::Instance
     Properties:
@@ -158,15 +176,25 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash
             set -euxo pipefail
+            PULL_ATTEMPTS=10
+            PULL_DELAY_S=15
+            IMAGE=${ImageRepo}:${ImageTag}
             dnf install -y docker
             systemctl enable --now docker
+            set +x
             TOKEN=$(curl -fsX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
             IP=$(curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+            set -x
+            for i in $(seq "$PULL_ATTEMPTS"); do
+              docker pull "$IMAGE" && break
+              [ "$i" -lt "$PULL_ATTEMPTS" ] || exit 1
+              sleep "$PULL_DELAY_S"
+            done
             docker run -d --restart=always --name kv -p 8081:8081 \
               -e KV_ROLE=shard -e KV_PORT=8081 -e KV_SHARD_ID=shard-2 \
               -e KV_ADVERTISE_URL=http://$IP:8081 \
               -e KV_COORDINATOR_URL=http://${Coordinator.PrivateIp}:8080 \
-              ${ImageRepo}:${ImageTag}
+              $IMAGE
   Shard2:
     Type: AWS::EC2::Instance
     Properties:
