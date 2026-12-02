@@ -1,0 +1,4 @@
+http://10.20.0.162:8081
+{"status":"ok","role":"shard","id":"shard-1","items":49897}
+http://10.20.0.213:8081
+{"status":"ok","role":"shard","id":"shard-2","items":50103}
