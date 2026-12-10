@@ -1,0 +1,66 @@
+# m2-a t32 at W2/R2: killed by run-bench RUN_TIMEOUT_S=1800 (exit 124). YCSB wrote no summary. Coordinator container restarted by bench.sh EXIT trap at 21:26:21Z, so its logs for this run are lost.
+# Replica log lines per minute (one line = one served request), 20:40-21:27Z. A t8 ran until ~20:55, A t32 from ~20:56.
+## shard-1-r1 (count; err = lines matching WARNING|ERROR| 5xx )
+20:40 3618 err=0 20:41 3672 err=0 20:42 6263 err=0 20:43 6802 err=0 20:44 6762 err=0 20:45 6671 err=0 20:46 6885 err=0 20:47 6802 err=0 20:48 6918 err=0 20:49 6934 err=0 20:50 6571 err=0 20:51 6587 err=0 20:52 6598 err=0 20:53 6874 err=0 20:54 6715 err=0 20:55 2862 err=0 20:56 443 err=0 20:57 2152 err=0 20:58 704 err=0 20:59 1868 err=0 21:00 862 err=0 21:01 1709 err=0 21:02 851 err=0 21:03 1489 err=0 21:04 1044 err=0 21:05 1474 err=0 21:06 1251 err=0 21:07 1401 err=0 21:08 1096 err=0 21:09 1341 err=0 21:10 1145 err=0 21:11 1348 err=0 21:12 1256 err=0 21:13 1314 err=0 21:14 1100 err=0 21:15 1174 err=0 21:16 1028 err=0 21:17 1111 err=0 21:18 1209 err=0 21:19 1198 err=0 21:20 1283 err=0 21:21 1218 err=0 21:22 1303 err=0 21:23 1204 err=0 21:24 1332 err=0 21:25 127 err=0 21:26 1 err=0 
+## shard-1-r2 (count; err = lines matching WARNING|ERROR| 5xx )
+20:40 3618 err=0 20:41 3671 err=0 20:42 6244 err=0 20:43 6780 err=0 20:44 6740 err=0 20:45 6649 err=0 20:46 6862 err=0 20:47 6780 err=0 20:48 6888 err=0 20:49 6911 err=0 20:50 6557 err=0 20:51 6572 err=0 20:52 6577 err=0 20:53 6861 err=0 20:54 6696 err=0 20:55 2727 err=0 20:56 387 err=0 20:57 2087 err=0 20:58 613 err=0 20:59 1809 err=0 21:00 777 err=0 21:01 1642 err=0 21:02 838 err=0 21:03 1476 err=0 21:04 958 err=0 21:05 1395 err=0 21:06 1137 err=0 21:07 1357 err=0 21:08 1076 err=0 21:09 1313 err=0 21:10 1098 err=0 21:11 1262 err=0 21:12 1210 err=0 21:13 1258 err=0 21:14 1025 err=0 21:15 1114 err=0 21:16 1017 err=0 21:17 1066 err=0 21:18 1120 err=0 21:19 1150 err=0 21:20 1237 err=0 21:21 1175 err=0 21:22 1253 err=0 21:23 1189 err=0 21:24 1290 err=0 21:25 120 err=0 21:26 1 err=0 
+## shard-1-r3 (count; err = lines matching WARNING|ERROR| 5xx )
+20:40 3618 err=0 20:41 3671 err=0 20:42 6230 err=0 20:43 6777 err=0 20:44 6728 err=0 20:45 6640 err=0 20:46 6853 err=0 20:47 6764 err=0 20:48 6884 err=0 20:49 6891 err=0 20:50 6549 err=0 20:51 6574 err=0 20:52 6570 err=0 20:53 6853 err=0 20:54 6681 err=0 20:55 2707 err=0 20:56 349 err=0 20:57 2087 err=0 20:58 627 err=0 20:59 1756 err=0 21:00 793 err=0 21:01 1613 err=0 21:02 834 err=0 21:03 1505 err=0 21:04 993 err=0 21:05 1393 err=0 21:06 1185 err=0 21:07 1377 err=0 21:08 1086 err=0 21:09 1299 err=0 21:10 1125 err=0 21:11 1317 err=0 21:12 1180 err=0 21:13 1241 err=0 21:14 1031 err=0 21:15 1111 err=0 21:16 1031 err=0 21:17 1088 err=0 21:18 1097 err=0 21:19 1147 err=0 21:20 1256 err=0 21:21 1190 err=0 21:22 1213 err=0 21:23 1181 err=0 21:24 1241 err=0 21:25 119 err=0 
+## shard-2-r1 (count; err = lines matching WARNING|ERROR| 5xx )
+20:40 3291 err=0 20:41 3285 err=0 20:42 5523 err=0 20:43 6249 err=0 20:44 6108 err=0 20:45 5938 err=0 20:46 6065 err=0 20:47 6241 err=0 20:48 5971 err=0 20:49 6300 err=0 20:50 6109 err=0 20:51 5969 err=0 20:52 5868 err=0 20:53 6205 err=0 20:54 5986 err=0 20:55 2587 err=0 20:56 348 err=0 20:57 1871 err=0 20:58 690 err=0 20:59 1601 err=0 21:00 829 err=0 21:01 1500 err=0 21:02 814 err=0 21:03 1447 err=0 21:04 940 err=0 21:05 1287 err=0 21:06 974 err=0 21:07 1276 err=0 21:08 1035 err=0 21:09 1266 err=0 21:10 1023 err=0 21:11 1214 err=0 21:12 1077 err=0 21:13 1143 err=0 21:14 1026 err=0 21:15 1084 err=0 21:16 1051 err=0 21:17 1133 err=0 21:18 1091 err=0 21:19 1178 err=0 21:20 1155 err=0 21:21 1140 err=0 21:22 1183 err=0 21:23 1176 err=0 21:24 1411 err=0 21:25 107 err=0 21:26 1 err=0 
+## shard-2-r2 (count; err = lines matching WARNING|ERROR| 5xx )
+20:40 3291 err=0 20:41 3285 err=0 20:42 5511 err=0 20:43 6232 err=0 20:44 6096 err=0 20:45 5922 err=0 20:46 6052 err=0 20:47 6226 err=0 20:48 5950 err=0 20:49 6280 err=0 20:50 6089 err=0 20:51 5942 err=0 20:52 5853 err=0 20:53 6177 err=0 20:54 5950 err=0 20:55 2433 err=0 20:56 301 err=0 20:57 1835 err=0 20:58 604 err=0 20:59 1570 err=0 21:00 763 err=0 21:01 1498 err=0 21:02 776 err=0 21:03 1396 err=0 21:04 908 err=0 21:05 1244 err=0 21:06 939 err=0 21:07 1219 err=0 21:08 972 err=0 21:09 1249 err=0 21:10 982 err=0 21:11 1133 err=0 21:12 1012 err=0 21:13 1084 err=0 21:14 1008 err=0 21:15 952 err=0 21:16 975 err=0 21:17 1078 err=0 21:18 1032 err=0 21:19 1103 err=0 21:20 1091 err=0 21:21 1092 err=0 21:22 1124 err=0 21:23 1078 err=0 21:24 1270 err=0 21:25 99 err=0 21:26 1 err=0 
+## shard-2-r3 (count; err = lines matching WARNING|ERROR| 5xx )
+20:40 3290 err=0 20:41 3286 err=0 20:42 5503 err=0 20:43 6226 err=0 20:44 6090 err=0 20:45 5916 err=0 20:46 6040 err=0 20:47 6218 err=0 20:48 5938 err=0 20:49 6274 err=0 20:50 6077 err=0 20:51 5933 err=0 20:52 5844 err=0 20:53 6174 err=0 20:54 5944 err=0 20:55 2432 err=0 20:56 298 err=0 20:57 1777 err=0 20:58 643 err=0 20:59 1524 err=0 21:00 801 err=0 21:01 1484 err=0 21:02 816 err=0 21:03 1385 err=0 21:04 922 err=0 21:05 1241 err=0 21:06 961 err=0 21:07 1235 err=0 21:08 992 err=0 21:09 1221 err=0 21:10 1002 err=0 21:11 1146 err=0 21:12 1018 err=0 21:13 1093 err=0 21:14 977 err=0 21:15 948 err=0 21:16 995 err=0 21:17 1063 err=0 21:18 1018 err=0 21:19 1084 err=0 21:20 1134 err=0 21:21 1078 err=0 21:22 1160 err=0 21:23 1115 err=0 21:24 1283 err=0 21:25 105 err=0 21:26 1 err=0 
+# Coordinator sshd (EC2 Instance Connect key lookup) during the run
+Dec 10 21:00:41 ip-10-20-0-232.ec2.internal sshd-session[33559]: AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys ec2-user SHA256:StmQT25/WGo6k2EhdmKklTgKbJUhMCwl7T4swOdbxtE failed, status 28
+Dec 10 21:00:49 ip-10-20-0-232.ec2.internal sshd-session[33589]: AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys ec2-user SHA256:FLAZXbttX512Pz3biQRKgs/iJtTQeN0Zj+8EXkXzK8M failed, status 28
+Dec 10 21:01:00 ip-10-20-0-232.ec2.internal sshd-session[33597]: AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys ec2-user SHA256:bm81igOF4l6/R+l+ljGjaC2q+PyYJFdSkZd/l9HLKXk failed, status 28
+Dec 10 21:01:16 ip-10-20-0-232.ec2.internal sshd-session[33607]: AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys ec2-user SHA256:B4/TM0gRMlubCsPVJt0IZE4M0ROtJxqWKGGMN7iU1Fg failed, status 28
+Dec 10 21:03:50 ip-10-20-0-232.ec2.internal sshd-session[33677]: AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys ec2-user SHA256:X6uBLAKD9Crsn//79fe6SS/j7y2+sAwCGTZ5GB0+Nfg failed, status 28
+Dec 10 21:06:59 ip-10-20-0-232.ec2.internal sshd-session[34288]: AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys ec2-user SHA256:8eGHwtdz6IxeiuPKFjux4ti60P+BwWdhhz5qpXHVbL8 failed, status 28
+Dec 10 21:13:16 ip-10-20-0-232.ec2.internal sshd-session[34928]: AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys ec2-user SHA256:CszfVBMk56/+KLtgR5QpXxyzvC2zHtpuFFZsOEonEqg failed, status 28
+# Coordinator CloudWatch, 5 min periods (UTC start); 2 vCPU, so 50 % = one core busy
+## CPUUtilization
+20:05 9.1 max 34.9
+20:10 16.8 max 53.4
+20:15 45.1 max 54.7
+20:20 28.5 max 28.7
+20:25 28.6 max 28.9
+20:30 28.3 max 28.6
+20:35 29.0 max 30.8
+20:40 38.2 max 54.1
+20:45 54.3 max 55.2
+20:50 53.9 max 54.7
+20:55 29.5 max 55.1
+21:00 22.7 max 25.8
+21:05 22.0 max 23.6
+21:10 22.0 max 22.7
+21:15 21.0 max 22.0
+21:20 21.4 max 22.0
+21:25 7.2 max 22.9
+## CPUSurplusCreditBalance
+20:10 0.6 max 0.6
+20:15 3.0 max 3.0
+20:20 5.7 max 5.7
+20:25 7.5 max 7.5
+20:30 9.4 max 9.4
+20:35 11.3 max 11.3
+20:40 13.1 max 13.1
+20:45 16.8 max 16.8
+20:50 21.2 max 21.2
+20:55 25.4 max 25.4
+21:00 26.6 max 26.6
+21:05 27.7 max 27.7
+21:10 28.9 max 28.9
+21:15 30.1 max 30.1
+21:20 31.3 max 31.3
+21:25 32.2 max 32.2
+# Credit spec: unlimited
+# Coordinator kernel: nf_conntrack table full (journalctl -k), messages per minute (kernel rate-limits these, so counts are a lower bound)
+net.netfilter.nf_conntrack_max = 7680
+     60 20:55     120 20:56     120 20:57     120 20:58     120 20:59     110 21:00     120 21:01     120 21:02     110 21:03     120 21:04     120 21:05     110 21:06     120 21:07     120 21:08     110 21:09     120 21:10     120 21:11     120 21:12     110 21:13     120 21:14     120 21:15     110 21:16     120 21:17     120 21:18     120 21:19     110 21:20     120 21:21     120 21:22     120 21:23     110 21:24      20 21:25 
+3480
+Dec 10 21:24:55 ip-10-20-0-232.ec2.internal kernel: net_ratelimit: 419 callbacks suppressed
+Dec 10 21:25:00 ip-10-20-0-232.ec2.internal kernel: net_ratelimit: 418 callbacks suppressed
+Dec 10 21:25:05 ip-10-20-0-232.ec2.internal kernel: net_ratelimit: 406 callbacks suppressed
