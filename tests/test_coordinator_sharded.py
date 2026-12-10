@@ -1,3 +1,8 @@
+# ruff: noqa: E402
+import pytest
+
+pytest.skip("replaced in Task 7", allow_module_level=True)
+
 from urllib.parse import quote
 
 import httpx

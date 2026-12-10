@@ -2,26 +2,60 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, Response
+from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from kv.settings import Settings
+from kv.shard.log import Entry, LogGapError, ReplicationLog
+from kv.shard.membership import Membership
 from kv.shard.register import registration_loop
-from kv.storage import InMemoryStore
+from kv.shard.replica import Replica
+from kv.storage import VersionedStore
 
 ITEM_PATH = "/internal/items/{table}/{pk:path}"
+LOG_FILE = "log.jsonl"
+DEFAULT_LOG_LIMIT = 1000
+BAD_REQUEST = 400
 
 
-def create_shard_app(settings: Settings) -> FastAPI:
+class EntryBody(BaseModel):
+    offset: int
+    op: str
+    table: str
+    pk: str
+    sk: str | None = None
+    item: dict | None = None
+    ts: float
+
+    def to_entry(self) -> Entry:
+        return Entry(self.offset, self.op, self.table, self.pk, self.sk, self.item, self.ts)
+
+
+class ReplicateBody(BaseModel):
+    entries: list[EntryBody]
+
+
+def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None) -> FastAPI:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    replica = Replica(
+        settings,
+        ReplicationLog(settings.data_dir / LOG_FILE, settings.log_fsync),
+        VersionedStore(),
+    )
+    replica.load()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if not (settings.coordinator_url and settings.shard_id and settings.advertise_url):
+        # An injected client means a test drives the app; no background loops.
+        if client is not None or not (
+            settings.coordinator_url and settings.shard_id and settings.advertise_url
+        ):
             yield
             return
         timeout = httpx.Timeout(settings.read_timeout_s, connect=settings.connect_timeout_s)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            task = asyncio.create_task(registration_loop(client, settings))
+        async with httpx.AsyncClient(timeout=timeout) as own_client:
+            task = asyncio.create_task(registration_loop(own_client, settings))
             try:
                 yield
             finally:
@@ -29,38 +63,48 @@ def create_shard_app(settings: Settings) -> FastAPI:
                 await asyncio.gather(task, return_exceptions=True)
 
     app = FastAPI(lifespan=lifespan)
-    store = InMemoryStore()
-
-    def not_found() -> JSONResponse:
-        return JSONResponse({"error": "not_found"}, status_code=404)
+    app.state.replica = replica
+    app.state.membership = Membership()
 
     # An empty ?sk= is the same as no sk.
-    @app.put(ITEM_PATH)
-    def put_item(table: str, pk: str, item: dict, response: Response, sk: str | None = None):
-        is_new = store.put(table, pk, sk or None, item)
-        response.status_code = 201 if is_new else 200
-        return item
-
     @app.get(ITEM_PATH)
-    def get_item(table: str, pk: str, sk: str | None = None):
-        item = store.get(table, pk, sk or None)
-        return item if item is not None else not_found()
+    async def get_item(table: str, pk: str, sk: str | None = None):
+        replica.reads += 1
+        entry = replica.store.get(table, pk, sk or None)
+        if entry is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return entry.to_json()
 
-    @app.head(ITEM_PATH)
-    def head_item(table: str, pk: str, sk: str | None = None):
-        return Response(status_code=200 if store.exists(table, pk, sk or None) else 404)
+    @app.post("/internal/replicate")
+    async def replicate(body: ReplicateBody):
+        try:
+            last = replica.apply_entries([e.to_entry() for e in body.entries])
+        except LogGapError as gap:
+            return JSONResponse({"error": "gap", "last_offset": gap.last_offset}, status_code=409)
+        return {"last_offset": last}
 
-    @app.delete(ITEM_PATH, status_code=204)
-    def delete_item(table: str, pk: str, sk: str | None = None):
-        store.delete(table, pk, sk or None)
+    @app.post("/internal/repair")
+    async def repair(body: EntryBody):
+        return {"applied": replica.repair(body.to_entry())}
+
+    @app.get("/internal/log")
+    async def read_log(after: int = 0, limit: int = DEFAULT_LOG_LIMIT):
+        if limit < 1:
+            return JSONResponse({"error": "bad_limit"}, status_code=BAD_REQUEST)
+        return {"entries": [e.to_json() for e in replica.log.read_after(after, limit)]}
 
     @app.get("/health")
-    def health():
+    async def health():
         return {
             "status": "ok",
             "role": "shard",
-            "id": settings.shard_id,
-            "items": len(store),
+            "replica_role": settings.replica_role,
+            "shard_id": settings.shard_id,
+            "replica_id": settings.replica_id,
+            "items": replica.store.live_count(),
+            "last_offset": replica.log.last_offset,
+            "reads": replica.reads,
+            "ready": replica.ready,
         }
 
     return app
