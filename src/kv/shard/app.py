@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from typing import Literal
 
 import httpx
 from fastapi import FastAPI
@@ -21,7 +22,7 @@ BAD_REQUEST = 400
 
 class EntryBody(BaseModel):
     offset: int
-    op: str
+    op: Literal["put", "delete"]
     table: str
     pk: str
     sk: str | None = None

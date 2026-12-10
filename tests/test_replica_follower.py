@@ -14,6 +14,8 @@ TS = 1.0
 GAP_BODY = {"error": "gap", "last_offset": 0}
 PAGE_LIMIT = 2
 BAD_REQUEST = 400
+UNPROCESSABLE = 422
+BOGUS_OP = "bogus"
 
 
 def entry(offset, op="put", pk=PK, item=None):
@@ -117,3 +119,10 @@ async def test_asgi_router_dispatches_by_host(tmp_path):
     async with asgi_router(apps) as http:
         health = [(await http.get(f"http://{host}/health")).json() for host in hosts]
     assert [h["replica_id"] for h in health] == list(hosts)
+
+
+def test_invalid_op_rejected_and_log_unchanged(client, tmp_path):
+    bad = entry(1) | {"op": BOGUS_OP}
+    response = client.post("/internal/replicate", json={"entries": [bad]})
+    assert response.status_code == UNPROCESSABLE
+    assert not (tmp_path / LOG_FILE).exists()

@@ -1,6 +1,7 @@
 from urllib.parse import quote
 
 import pytest
+from cluster import asgi_router
 from fastapi.testclient import TestClient
 
 from kv.settings import Settings
@@ -9,8 +10,8 @@ from kv.shard.app import create_shard_app
 SHARD_ID = "s1"
 REPLICA_ID = "r1"
 TABLE = "users"
-# No literal "%25": TestClient decodes the path twice, so it would not round-trip here.
-SPECIAL_PK = "a/b?c#d ключ"
+SPECIAL_PK = "a/b?c#d %25 ключ"
+ROUTER_HOST = "shard:8081"
 NOT_FOUND = {"error": "not_found"}
 TS = 1.0
 
@@ -59,9 +60,14 @@ def test_empty_sk_is_treated_as_absent(client):
     assert client.get(url("u1"), params={"sk": ""}).json()["item"] == {"v": 1}
 
 
-def test_pk_with_slash_and_unicode_roundtrip(client):
-    seed(client, entry(1, SPECIAL_PK))
-    assert client.get(url(SPECIAL_PK)).json()["pk"] == SPECIAL_PK
+async def test_pk_with_slash_percent_and_unicode_roundtrip(tmp_path):
+    # ASGITransport decodes the path once, like a real server; TestClient decodes twice.
+    settings = Settings(role="shard", replica_role="follower", data_dir=tmp_path)
+    async with asgi_router({ROUTER_HOST: create_shard_app(settings)}) as http:
+        base = f"http://{ROUTER_HOST}"
+        await http.post(f"{base}/internal/replicate", json={"entries": [entry(1, SPECIAL_PK)]})
+        response = await http.get(base + url(SPECIAL_PK))
+    assert response.json()["pk"] == SPECIAL_PK
 
 
 def test_health_reports_replica_state(client):
