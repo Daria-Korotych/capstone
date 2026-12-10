@@ -70,7 +70,6 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
                 await replica.replicator.close()
             return
         async with internal_client(settings) as own_client:
-            app.state.http_client = own_client
             replica.replicator = Replicator(
                 own_client, replica.log, membership, settings.replica_id
             )

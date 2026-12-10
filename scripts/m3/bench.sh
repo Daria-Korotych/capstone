@@ -49,8 +49,8 @@ fits_before_deadline() {
 }
 
 PHASE="w${DEFAULT_W}r${DEFAULT_R}"
-"$DIR/set-quorum.sh" "$OWNER" "$DEFAULT_W" "$DEFAULT_R"
 OPEN_PHASE=$PHASE
+"$DIR/set-quorum.sh" "$OWNER" "$DEFAULT_W" "$DEFAULT_R"
 MILESTONE=$MILESTONE EVIDENCE_DIR="$ROOT/$PHASE" "$DIR/../run-bench.sh" "$OWNER"
 finish_phase "$PHASE"
 
@@ -61,8 +61,8 @@ for wr in "1 3" "3 1"; do
     continue
   fi
   PHASE="w${w}r${r}"
-  "$DIR/set-quorum.sh" "$OWNER" "$w" "$r"
   OPEN_PHASE=$PHASE
+  "$DIR/set-quorum.sh" "$OWNER" "$w" "$r"
   # Replicas keep the loaded data across a coordinator restart (spec R10), so no reload.
   MILESTONE=$MILESTONE SKIP_LOAD=1 WORKLOADS=$COMPARE_WORKLOAD THREAD_COUNTS=$COMPARE_THREADS \
     EVIDENCE_DIR="$ROOT/$PHASE" "$DIR/../run-bench.sh" "$OWNER"

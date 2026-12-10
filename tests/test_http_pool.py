@@ -1,54 +1,56 @@
-import pytest
-from fastapi.testclient import TestClient
+import asyncio
 
-from kv.coordinator.app import create_coordinator_app
+import pytest
+
+from kv.http import internal_client
 from kv.settings import DEFAULT_HTTP_POOL_SIZE, load_settings
-from kv.shard.app import create_shard_app
 
 EXPECTED_POOL_SIZE = 128
-EXPECTED_KEEPALIVE_EXPIRY_S = 60.0
-CUSTOM_POOL_SIZE = 7
+CUSTOM_POOL_SIZE = 32
+# More than httpx's default of 20 idle connections, fewer than the pool.
+CONCURRENT_REQUESTS = 30
+SERVER_DELAY_S = 0.2
+RESPONSE = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 
 
 def test_http_pool_size_setting():
     assert load_settings({"KV_ROLE": "shard"}).http_pool_size == EXPECTED_POOL_SIZE
     assert DEFAULT_HTTP_POOL_SIZE == EXPECTED_POOL_SIZE
-    assert (
-        load_settings(
-            {"KV_ROLE": "shard", "KV_HTTP_POOL_SIZE": str(CUSTOM_POOL_SIZE)}
-        ).http_pool_size
-        == CUSTOM_POOL_SIZE
-    )
+    custom = load_settings({"KV_ROLE": "shard", "KV_HTTP_POOL_SIZE": str(CUSTOM_POOL_SIZE)})
+    assert custom.http_pool_size == CUSTOM_POOL_SIZE
     with pytest.raises(ValueError, match="KV_HTTP_POOL_SIZE"):
         load_settings({"KV_ROLE": "shard", "KV_HTTP_POOL_SIZE": "0"})
 
 
-def _pool(client):
-    # httpx exposes the limits only through its transport's connection pool.
-    return client._transport._pool
+async def test_internal_client_reuses_connections():
+    accepted = 0
 
+    async def serve(reader, writer):
+        nonlocal accepted
+        accepted += 1
+        try:
+            while await reader.readuntil(b"\r\n\r\n"):
+                await asyncio.sleep(SERVER_DELAY_S)
+                writer.write(RESPONSE)
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
 
-def _assert_reuses_connections(client, size):
-    pool = _pool(client)
-    assert pool._max_connections == size
-    assert pool._max_keepalive_connections == size
-    assert pool._keepalive_expiry == EXPECTED_KEEPALIVE_EXPIRY_S
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+    settings = load_settings({"KV_ROLE": "shard", "KV_HTTP_POOL_SIZE": str(CUSTOM_POOL_SIZE)})
+    try:
+        async with internal_client(settings) as client:
 
+            async def wave() -> None:
+                await asyncio.gather(*(client.get(url) for _ in range(CONCURRENT_REQUESTS)))
 
-def test_internal_client_reuses_connections(tmp_path):
-    coordinator = load_settings(
-        {"KV_ROLE": "coordinator", "KV_CATALOG_PATH": str(tmp_path / "catalog.json")}
-    )
-    with TestClient(create_coordinator_app(coordinator)) as c:
-        _assert_reuses_connections(c.app.state.http_client, coordinator.http_pool_size)
-
-    shard = load_settings(
-        {
-            "KV_ROLE": "shard",
-            "KV_DATA_DIR": str(tmp_path / "data"),
-            "KV_HTTP_POOL_SIZE": str(CUSTOM_POOL_SIZE),
-        }
-    )
-    with TestClient(create_shard_app(shard)) as c:
-        _assert_reuses_connections(c.app.state.http_client, CUSTOM_POOL_SIZE)
-    assert coordinator.http_pool_size == EXPECTED_POOL_SIZE
+            await wave()
+            after_first = accepted
+            await wave()
+    finally:
+        server.close()
+    assert after_first <= CONCURRENT_REQUESTS
+    assert accepted == after_first

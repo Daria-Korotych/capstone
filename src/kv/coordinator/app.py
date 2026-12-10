@@ -63,7 +63,6 @@ def create_coordinator_app(
 
     app = FastAPI(lifespan=lifespan)
     app.state.registry = registry
-    app.state.http_client = client
     app.state.backend = backend
 
     if weak:
