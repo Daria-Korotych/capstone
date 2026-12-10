@@ -6,13 +6,21 @@ from typing import Literal, get_args
 
 Role = Literal["coordinator", "shard"]
 Mode = Literal["single", "sharded"]
+ReplicaRole = Literal["leader", "follower"]
 
 ENV_PREFIX = "KV_"
 # ADR-0006: virtual nodes per shard on the hash ring.
 DEFAULT_VNODES = 200
 DEFAULT_MODE: Mode = "sharded"
 DEFAULT_CATALOG_PATH = Path("/data/catalog.json")
-DEFAULT_HEARTBEAT_S = 15.0
+DEFAULT_HEARTBEAT_S = 2.0
+DEFAULT_DATA_DIR = Path("/data")
+DEFAULT_DEAD_AFTER_S = 6.0
+DEFAULT_N = 3
+DEFAULT_W = 2
+DEFAULT_R = 2
+DEFAULT_REPLICATE_TIMEOUT_S = 1.0
+DEFAULT_MAX_LAG = 100
 DEFAULT_CONNECT_TIMEOUT_S = 0.5
 DEFAULT_READ_TIMEOUT_S = 2.0
 
@@ -29,6 +37,17 @@ class Settings:
     heartbeat_s: float = DEFAULT_HEARTBEAT_S
     connect_timeout_s: float = DEFAULT_CONNECT_TIMEOUT_S
     read_timeout_s: float = DEFAULT_READ_TIMEOUT_S
+    replica_id: str | None = None
+    replica_role: ReplicaRole = "leader"
+    data_dir: Path = DEFAULT_DATA_DIR
+    dead_after_s: float = DEFAULT_DEAD_AFTER_S
+    n: int = DEFAULT_N
+    w: int = DEFAULT_W
+    r: int = DEFAULT_R
+    replicate_timeout_s: float = DEFAULT_REPLICATE_TIMEOUT_S
+    max_lag: int = DEFAULT_MAX_LAG
+    log_fsync: bool = False
+    catchup: bool = True
 
 
 def _choice(
@@ -40,12 +59,18 @@ def _choice(
     return value
 
 
+def _bool(raw: str, name: str) -> bool:
+    if raw.lower() not in ("true", "false"):
+        raise ValueError(f"{ENV_PREFIX}{name} must be true or false, got {raw!r}")
+    return raw.lower() == "true"
+
+
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     def opt(name: str, cast=str, default=None):
         raw = env.get(ENV_PREFIX + name)
         return default if raw is None else cast(raw)
 
-    return Settings(
+    settings = Settings(
         role=_choice(env, "ROLE", get_args(Role), None),
         mode=_choice(env, "MODE", get_args(Mode), DEFAULT_MODE),
         shard_id=opt("SHARD_ID"),
@@ -56,4 +81,19 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         heartbeat_s=opt("HEARTBEAT_S", float, DEFAULT_HEARTBEAT_S),
         connect_timeout_s=opt("CONNECT_TIMEOUT_S", float, DEFAULT_CONNECT_TIMEOUT_S),
         read_timeout_s=opt("READ_TIMEOUT_S", float, DEFAULT_READ_TIMEOUT_S),
+        replica_id=opt("REPLICA_ID"),
+        replica_role=_choice(env, "REPLICA_ROLE", get_args(ReplicaRole), "leader"),
+        data_dir=opt("DATA_DIR", Path, DEFAULT_DATA_DIR),
+        dead_after_s=opt("DEAD_AFTER_S", float, DEFAULT_DEAD_AFTER_S),
+        n=opt("N", int, DEFAULT_N),
+        w=opt("W", int, DEFAULT_W),
+        r=opt("R", int, DEFAULT_R),
+        replicate_timeout_s=opt("REPLICATE_TIMEOUT_S", float, DEFAULT_REPLICATE_TIMEOUT_S),
+        max_lag=opt("MAX_LAG", int, DEFAULT_MAX_LAG),
+        log_fsync=opt("LOG_FSYNC", lambda v: _bool(v, "LOG_FSYNC"), False),
+        catchup=opt("CATCHUP", lambda v: _bool(v, "CATCHUP"), True),
     )
+    for name in ("w", "r"):
+        if not 1 <= getattr(settings, name) <= settings.n:
+            raise ValueError(f"{ENV_PREFIX}{name.upper()} must be within 1..N ({settings.n})")
+    return settings
