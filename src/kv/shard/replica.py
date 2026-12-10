@@ -1,8 +1,17 @@
+import asyncio
+import time
 from collections.abc import Sequence
+from typing import Literal
 
 from kv.settings import Settings
 from kv.shard.log import Entry, LogGapError, ReplicationLog
 from kv.storage import VersionedStore
+
+
+class QuorumNotReached(Exception):
+    def __init__(self, entry: Entry):
+        super().__init__(f"write quorum not reached for offset {entry.offset}")
+        self.entry = entry
 
 
 class Replica:
@@ -15,6 +24,9 @@ class Replica:
         self.reads = 0
         # Leaders become ready after recovery (Task 5); followers have nothing to recover.
         self.ready = settings.replica_role == "follower"
+        # A kv.shard.leader.Replicator, set by the app once its HTTP client exists.
+        self.replicator = None
+        self._write_lock = asyncio.Lock()
 
     def load(self) -> None:
         for entry in self.log.load():
@@ -33,3 +45,21 @@ class Replica:
     def repair(self, entry: Entry) -> bool:
         """Read repair: update state only; the log stays a pure copy of the leader's."""
         return self.store.apply(entry)
+
+    async def write(
+        self,
+        op: Literal["put", "delete"],
+        table: str,
+        pk: str,
+        sk: str | None,
+        item: dict | None,
+        w: int,
+    ) -> tuple[Entry, bool]:
+        """Leader write: the entry is visible locally before the quorum answers (spec R3)."""
+        async with self._write_lock:
+            prior = self.store.get(table, pk, sk)
+            entry = Entry(self.log.last_offset + 1, op, table, pk, sk, item, time.time())
+            self.apply_entries([entry])
+        if not await self.replicator.replicate(entry, w - 1, self.settings.replicate_timeout_s):
+            raise QuorumNotReached(entry)
+        return entry, prior is None or prior.op == "delete"

@@ -1,0 +1,219 @@
+import asyncio
+import time
+
+import httpx
+import pytest
+
+from kv.settings import Settings
+from kv.shard.app import LOG_FILE, create_shard_app
+from kv.shard.leader import recover
+from kv.shard.membership import ReplicaInfo
+
+SHARD_ID = "s1"
+LEADER_ID = "r1"
+F1_ID = "r2"
+F2_ID = "r3"
+LEADER_HOST = "leader:8001"
+F1_HOST = "f1:8002"
+F2_HOST = "f2:8003"
+HOSTS = {LEADER_ID: LEADER_HOST, F1_ID: F1_HOST, F2_ID: F2_HOST}
+FOLLOWER_IDS = (F1_ID, F2_ID)
+N = 3
+TABLE = "users"
+PK = "u1"
+ITEM = {"id": PK, "name": "Ann"}
+REPLICATE_TIMEOUT_S = 0.2
+QUORUM_SLACK_S = 0.5
+POLL_DEADLINE_S = 5.0
+POLL_STEP_S = 0.01
+CREATED = 201
+OK = 200
+NO_CONTENT = 204
+CONFLICT = 409
+UNAVAILABLE = 503
+WRITERS = 8
+WRITES_PER_WRITER = 50
+TOTAL_WRITES = WRITERS * WRITES_PER_WRITER
+LOG_READ_LIMIT = 1000
+LAGGING_WRITES = 20
+WRITES_BEFORE_CRASH = 10
+LINES_KEPT_AFTER_CRASH = 7
+
+
+def url(host, pk=PK):
+    return f"http://{host}/internal/items/{TABLE}/{pk}"
+
+
+class Net:
+    """In-process network of replica apps; hosts in `down` refuse connections."""
+
+    def __init__(self):
+        self.apps = {}
+        self.down = set()
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._route))
+
+    async def _route(self, request):
+        host = f"{request.url.host}:{request.url.port}"
+        if host in self.down:
+            raise httpx.ConnectError("connection refused", request=request)
+        return await httpx.ASGITransport(app=self.apps[host]).handle_async_request(request)
+
+
+def make_app(net, tmp_path, replica_id):
+    settings = Settings(
+        role="shard",
+        shard_id=SHARD_ID,
+        replica_id=replica_id,
+        replica_role="leader" if replica_id == LEADER_ID else "follower",
+        advertise_url=f"http://{HOSTS[replica_id]}",
+        data_dir=tmp_path / replica_id,
+        replicate_timeout_s=REPLICATE_TIMEOUT_S,
+        n=N,
+    )
+    app = create_shard_app(settings, client=net.client)
+    net.apps[HOSTS[replica_id]] = app
+    return app
+
+
+def see_followers(app, net, *follower_ids):
+    replicas = [ReplicaInfo(LEADER_ID, f"http://{LEADER_HOST}", "leader", True, 0)]
+    for fid in follower_ids:
+        last = net.apps[HOSTS[fid]].state.replica.log.last_offset
+        replicas.append(ReplicaInfo(fid, f"http://{HOSTS[fid]}", "follower", True, last))
+    app.state.membership.update(replicas)
+
+
+async def recover_leader(app, net, *follower_ids):
+    see_followers(app, net, *follower_ids)
+    return await recover(net.client, app.state.replica, app.state.membership, N)
+
+
+@pytest.fixture
+async def cluster(tmp_path):
+    net = Net()
+    apps = {rid: make_app(net, tmp_path, rid) for rid in HOSTS}
+    assert await recover_leader(apps[LEADER_ID], net, *FOLLOWER_IDS)
+    yield net, apps
+    for app in net.apps.values():
+        await app.state.replica.replicator.close()
+
+
+async def put(net, pk=PK, w=2, host=LEADER_HOST, item=ITEM):
+    return await net.client.put(url(host, pk), params={"w": w}, json=item)
+
+
+def offsets(app):
+    return app.state.replica.log.last_offset
+
+
+async def eventually(condition):
+    deadline = time.monotonic() + POLL_DEADLINE_S
+    while not condition():
+        assert time.monotonic() < deadline, "condition not reached in time"
+        await asyncio.sleep(POLL_STEP_S)
+
+
+async def test_write_w2_waits_for_one_follower(cluster):
+    net, apps = cluster
+    response = await put(net)
+    assert response.status_code == CREATED
+    assert response.headers["ETag"] == '"1"'
+    assert response.json() == ITEM
+    assert max(offsets(apps[F1_ID]), offsets(apps[F2_ID])) == 1
+
+
+async def test_put_replace_and_delete(cluster):
+    net, _ = cluster
+    assert (await put(net)).status_code == CREATED
+    replaced = await put(net)
+    assert replaced.status_code == OK
+    assert replaced.headers["ETag"] == '"2"'
+    deleted = await net.client.delete(url(LEADER_HOST), params={"w": 2})
+    assert deleted.status_code == NO_CONTENT
+    assert deleted.headers["ETag"] == '"3"'
+    assert (await net.client.get(url(LEADER_HOST))).json()["op"] == "delete"
+    assert (await put(net)).status_code == CREATED
+
+
+async def test_write_w2_with_both_followers_down(cluster):
+    net, _ = cluster
+    net.down |= {F1_HOST, F2_HOST}
+    started = time.monotonic()
+    response = await put(net)
+    assert time.monotonic() - started < REPLICATE_TIMEOUT_S + QUORUM_SLACK_S
+    assert response.status_code == UNAVAILABLE
+    assert response.json() == {"error": "write_quorum_not_reached", "version": 1}
+    visible = await net.client.get(url(LEADER_HOST))
+    assert visible.json()["item"] == ITEM
+
+
+async def test_write_w1_does_not_wait(cluster):
+    net, _ = cluster
+    net.down |= {F1_HOST, F2_HOST}
+    assert (await put(net, w=1)).status_code == CREATED
+
+
+async def test_follower_rejects_writes(cluster):
+    net, _ = cluster
+    response = await put(net, host=F1_HOST)
+    assert response.status_code == CONFLICT
+    assert response.json() == {"error": "not_leader"}
+
+
+async def test_concurrent_writes_replicate_in_order(cluster):
+    net, apps = cluster
+
+    async def writer(n):
+        for i in range(WRITES_PER_WRITER):
+            assert (await put(net, pk=f"w{n}-{i}")).status_code == CREATED
+
+    await asyncio.gather(*(writer(n) for n in range(WRITERS)))
+    await eventually(lambda: all(offsets(apps[f]) == TOTAL_WRITES for f in FOLLOWER_IDS))
+    expected = apps[LEADER_ID].state.replica.log.read_after(0, LOG_READ_LIMIT)
+    assert len(expected) == TOTAL_WRITES
+    for fid in FOLLOWER_IDS:
+        assert apps[fid].state.replica.log.read_after(0, LOG_READ_LIMIT) == expected
+
+
+async def test_lagging_follower_gets_range_on_gap(cluster):
+    net, apps = cluster
+    net.down.add(F1_HOST)
+    for i in range(LAGGING_WRITES):
+        assert (await put(net, pk=f"k{i}")).status_code == CREATED
+    assert offsets(apps[F1_ID]) == 0
+    net.down.clear()
+    assert (await put(net, pk="last")).status_code == CREATED
+    await eventually(lambda: offsets(apps[F1_ID]) == LAGGING_WRITES + 1)
+
+
+async def test_leader_recovers_tail_from_follower(cluster, tmp_path):
+    net, apps = cluster
+    for i in range(WRITES_BEFORE_CRASH):
+        assert (await put(net, pk=f"k{i}", w=N)).status_code == CREATED
+    await apps[LEADER_ID].state.replica.replicator.close()
+    log_path = tmp_path / LEADER_ID / LOG_FILE
+    lines = log_path.read_text().splitlines(keepends=True)
+    log_path.write_text("".join(lines[:LINES_KEPT_AFTER_CRASH]))
+
+    leader = make_app(net, tmp_path, LEADER_ID)
+    assert offsets(leader) == LINES_KEPT_AFTER_CRASH
+    recovering = await put(net)
+    assert recovering.status_code == UNAVAILABLE
+    assert recovering.json() == {"error": "leader_recovering"}
+
+    assert not await recover_leader(leader, net, F1_ID)
+    assert (await put(net)).status_code == UNAVAILABLE
+
+    assert await recover_leader(leader, net, *FOLLOWER_IDS)
+    assert offsets(leader) == WRITES_BEFORE_CRASH
+    response = await put(net)
+    assert response.status_code == CREATED
+    assert response.headers["ETag"] == f'"{WRITES_BEFORE_CRASH + 1}"'
+
+
+async def test_recovery_waits_for_all_followers(tmp_path):
+    net = Net()
+    apps = {rid: make_app(net, tmp_path, rid) for rid in HOSTS}
+    leader = apps[LEADER_ID]
+    assert not await recover_leader(leader, net, F1_ID)
+    assert not leader.state.replica.ready

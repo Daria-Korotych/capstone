@@ -1,25 +1,31 @@
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
-from fastapi import FastAPI
+from fastapi import Body, FastAPI, Query, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from kv.settings import Settings
 from kv.shard.follower import follower_tick
 from kv.shard.heartbeat import heartbeat_loop
+from kv.shard.leader import Replicator, recover
 from kv.shard.log import Entry, LogGapError, ReplicationLog
 from kv.shard.membership import Membership
-from kv.shard.replica import Replica
+from kv.shard.replica import QuorumNotReached, Replica
 from kv.storage import VersionedStore
 
 ITEM_PATH = "/internal/items/{table}/{pk:path}"
 LOG_FILE = "log.jsonl"
 DEFAULT_LOG_LIMIT = 1000
 BAD_REQUEST = 400
+OK = 200
+CREATED = 201
+NO_CONTENT = 204
+CONFLICT = 409
+UNAVAILABLE = 503
 
 
 class EntryBody(BaseModel):
@@ -50,35 +56,49 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
     membership = Membership()
     incarnation = uuid.uuid4().hex
 
+    if client is not None:
+        replica.replicator = Replicator(client, replica.log, membership, settings.replica_id)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         # An injected client means a test drives the app; no background loops.
-        if client is not None or not (
-            settings.coordinator_url
-            and settings.shard_id
-            and settings.replica_id
-            and settings.advertise_url
-        ):
-            yield
+        if client is not None:
+            try:
+                yield
+            finally:
+                await replica.replicator.close()
             return
         timeout = httpx.Timeout(settings.read_timeout_s, connect=settings.connect_timeout_s)
         async with httpx.AsyncClient(timeout=timeout) as own_client:
+            replica.replicator = Replicator(
+                own_client, replica.log, membership, settings.replica_id
+            )
 
             async def follower_on_tick() -> None:
                 await follower_tick(own_client, settings, replica, membership)
 
             async def leader_on_tick() -> None:
-                """Placeholder; Task 5 replaces it with leader recovery."""
+                if not replica.ready:
+                    await recover(own_client, replica, membership, settings.n)
 
             on_tick = leader_on_tick if settings.replica_role == "leader" else follower_on_tick
-            task = asyncio.create_task(
-                heartbeat_loop(own_client, settings, replica, membership, incarnation, on_tick)
-            )
+            heartbeat = None
+            if (
+                settings.coordinator_url
+                and settings.shard_id
+                and settings.replica_id
+                and settings.advertise_url
+            ):
+                heartbeat = asyncio.create_task(
+                    heartbeat_loop(own_client, settings, replica, membership, incarnation, on_tick)
+                )
             try:
                 yield
             finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                if heartbeat is not None:
+                    heartbeat.cancel()
+                    await asyncio.gather(heartbeat, return_exceptions=True)
+                await replica.replicator.close()
 
     app = FastAPI(lifespan=lifespan)
     app.state.replica = replica
@@ -92,6 +112,44 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
         if entry is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
         return entry.to_json()
+
+    async def write(op, table: str, pk: str, sk: str | None, item: dict | None, w: int):
+        """Returns (entry, is_new) or the error response to send instead."""
+        if settings.replica_role != "leader":
+            return JSONResponse({"error": "not_leader"}, status_code=CONFLICT)
+        if not replica.ready:
+            return JSONResponse({"error": "leader_recovering"}, status_code=UNAVAILABLE)
+        try:
+            return await replica.write(op, table, pk, sk or None, item, w)
+        except QuorumNotReached as exc:
+            body = {"error": "write_quorum_not_reached", "version": exc.entry.version}
+            return JSONResponse(body, status_code=UNAVAILABLE)
+
+    def etag(entry: Entry) -> dict:
+        return {"ETag": f'"{entry.version}"'}
+
+    @app.put(ITEM_PATH)
+    async def put_item(
+        table: str,
+        pk: str,
+        w: Annotated[int, Query(ge=1)],
+        item: Annotated[dict, Body()],
+        sk: str | None = None,
+    ):
+        result = await write("put", table, pk, sk, item, w)
+        if isinstance(result, Response):
+            return result
+        entry, is_new = result
+        return JSONResponse(item, status_code=CREATED if is_new else OK, headers=etag(entry))
+
+    @app.delete(ITEM_PATH)
+    async def delete_item(
+        table: str, pk: str, w: Annotated[int, Query(ge=1)], sk: str | None = None
+    ):
+        result = await write("delete", table, pk, sk, None, w)
+        if isinstance(result, Response):
+            return result
+        return Response(status_code=NO_CONTENT, headers=etag(result[0]))
 
     @app.post("/internal/replicate")
     async def replicate(body: ReplicateBody):

@@ -1,0 +1,141 @@
+import asyncio
+from collections.abc import Coroutine
+
+import httpx
+
+from kv.shard.follower import catch_up
+from kv.shard.log import Entry, ReplicationLog
+from kv.shard.membership import Membership
+from kv.shard.replica import Replica
+
+GAP = 409
+PAGE = 1000
+
+
+class FollowerLink:
+    """Pushes entries to one follower; a single sender loop keeps them in offset order."""
+
+    def __init__(self, client: httpx.AsyncClient, url: str, log: ReplicationLog):
+        self._client = client
+        self._target = f"{url.rstrip('/')}/internal/replicate"
+        self._log = log
+        self._pending: list[tuple[Entry, asyncio.Future]] = []
+        self._wakeup = asyncio.Event()
+        self._task: asyncio.Task | None = None
+
+    async def send(self, entry: Entry) -> None:
+        """Resolves once the follower holds entry.offset; raises on transport error."""
+        future = asyncio.get_running_loop().create_future()
+        self._pending.append((entry, future))
+        self._wakeup.set()
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+        await future
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+    async def _run(self) -> None:
+        while True:
+            await self._wakeup.wait()
+            self._wakeup.clear()
+            batch, self._pending = sorted(self._pending, key=lambda p: p[0].offset), []
+            try:
+                await self._push([entry for entry, _ in batch])
+            except Exception as exc:
+                for _, future in batch:
+                    if not future.done():
+                        future.set_exception(exc)
+                continue
+            for _, future in batch:
+                if not future.done():
+                    future.set_result(None)
+
+    async def _push(self, entries: list[Entry]) -> None:
+        """POST the batch; on a gap, resend from the follower's last offset until it holds all."""
+        target = entries[-1].offset
+        while True:
+            resp = await self._client.post(
+                self._target, json={"entries": [e.to_json() for e in entries]}
+            )
+            if resp.status_code != GAP:
+                resp.raise_for_status()
+            last = resp.json()["last_offset"]
+            if last >= target:
+                return
+            entries = self._log.read_after(last, PAGE)
+
+
+class Replicator:
+    """Fans an entry out to all alive followers; one FollowerLink per follower url."""
+
+    def __init__(
+        self, client: httpx.AsyncClient, log: ReplicationLog, membership: Membership, self_id: str
+    ):
+        self._client = client
+        self._log = log
+        self._membership = membership
+        self._self_id = self_id
+        self._links: dict[str, FollowerLink] = {}
+        # Strong references: sends outlive replicate() and must not be garbage-collected.
+        self._tasks: set[asyncio.Task] = set()
+
+    async def replicate(self, entry: Entry, acks_needed: int, timeout_s: float) -> bool:
+        sends = [
+            self._spawn(self._link(f.url).send(entry))
+            for f in self._membership.followers(self._self_id)
+        ]
+        if acks_needed <= 0:
+            return True
+        acks = 0
+        try:
+            for next_done in asyncio.as_completed(sends, timeout=timeout_s):
+                try:
+                    await next_done
+                except Exception:
+                    continue
+                acks += 1
+                if acks >= acks_needed:
+                    return True
+        except TimeoutError:
+            pass
+        return False
+
+    async def close(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        for link in self._links.values():
+            await link.close()
+
+    def _link(self, url: str) -> FollowerLink:
+        if url not in self._links:
+            self._links[url] = FollowerLink(self._client, url, self._log)
+        return self._links[url]
+
+    def _spawn(self, coro: Coroutine) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._forget)
+        return task
+
+    def _forget(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            task.exception()  # a failed background send is a non-ack, not an error
+
+
+async def recover(
+    client: httpx.AsyncClient, replica: Replica, membership: Membership, n: int
+) -> bool:
+    """Leader start (spec R2): pull a tail lost from our log from the most advanced follower."""
+    followers = membership.followers(replica.settings.replica_id)
+    if len(followers) < n - 1:
+        return False
+    best = max(followers, key=lambda f: f.last_offset)
+    if best.last_offset > replica.log.last_offset:
+        await catch_up(client, best.url, replica, PAGE)
+    replica.ready = True
+    return True
