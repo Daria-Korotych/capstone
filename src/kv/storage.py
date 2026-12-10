@@ -1,5 +1,7 @@
 import threading
 
+from kv.shard.log import Entry
+
 Key = tuple[str, str, str | None]
 
 
@@ -31,3 +33,28 @@ class InMemoryStore:
     def __len__(self) -> int:
         with self._lock:
             return len(self._items)
+
+
+class VersionedStore:
+    """Latest Entry per key, tombstones included; an Entry applies only if newer."""
+
+    def __init__(self) -> None:
+        self._entries: dict[Key, Entry] = {}
+        self._lock = threading.Lock()
+
+    def apply(self, entry: Entry) -> bool:
+        key = (entry.table, entry.pk, entry.sk)
+        with self._lock:
+            current = self._entries.get(key)
+            if current is not None and entry.version <= current.version:
+                return False
+            self._entries[key] = entry
+            return True
+
+    def get(self, table: str, pk: str, sk: str | None) -> Entry | None:
+        with self._lock:
+            return self._entries.get((table, pk, sk))
+
+    def live_count(self) -> int:
+        with self._lock:
+            return sum(1 for e in self._entries.values() if e.op == "put")
