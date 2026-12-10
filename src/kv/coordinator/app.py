@@ -24,6 +24,7 @@ QUORUM_HEADER = "X-Kv-Quorum"
 WEAK_QUORUM = "weak"
 STATUS_CREATED = 201
 STATUS_OK = 200
+STATUS_SERVER_ERROR_FLOOR = 500
 
 
 def create_coordinator_app(
@@ -74,7 +75,16 @@ def create_coordinator_app(
             return response
 
     @app.exception_handler(ApiError)
-    async def api_error(_: Request, exc: ApiError):
+    async def api_error(request: Request, exc: ApiError):
+        if exc.status >= STATUS_SERVER_ERROR_FLOOR:
+            log.warning(
+                "%s %s -> %d %s cause=%s",
+                request.method,
+                request.url.path,
+                exc.status,
+                exc.body,
+                exc.cause or "-",
+            )
         return JSONResponse(exc.body, status_code=exc.status)
 
     @app.exception_handler(RequestValidationError)

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from collections import Counter
 from urllib.parse import quote
@@ -286,6 +287,16 @@ async def test_read_quorum_not_reached(cluster):
     assert response.status_code == UNAVAILABLE
     assert response.json() == {"error": "read_quorum_not_reached", "shard": owner}
     assert (await cluster.head(item_url())).status_code == UNAVAILABLE
+
+
+async def test_coordinator_logs_5xx_reason(cluster, caplog):
+    owner = cluster.owner(PK)
+    cluster.clock.now += PAST_DEAD_S
+    await cluster.tick(replica_id(owner, LEADER_SUFFIX))
+    with caplog.at_level(logging.WARNING):
+        assert (await cluster.get(item_url())).status_code == UNAVAILABLE
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("read_quorum_not_reached" in m and owner in m for m in warnings)
 
 
 async def test_read_transport_errors_count_as_missing(cluster):

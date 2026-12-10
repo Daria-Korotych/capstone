@@ -20,7 +20,13 @@ STATUS_NOT_FOUND = 404
 STATUS_NOT_LEADER = 409
 STATUS_UNAVAILABLE = 503
 STATUS_ERROR_FLOOR = 400  # any other 4xx/5xx means the internal contract is broken
-MISSING = object()  # a replica that did not answer, as opposed to answering 404
+
+
+class Missing:
+    """A replica that did not answer, as opposed to answering 404; `reason` is for logs."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
 
 
 class ReplicatedBackend:
@@ -64,40 +70,52 @@ class ReplicatedBackend:
 
     async def _write(self, method: str, table: str, pk: str, sk: str | None, **kwargs):
         shard = self._shard(table, pk)
-        unavailable = ApiError(503, "leader_unavailable", shard=shard)
+
+        def unavailable(cause: str) -> ApiError:
+            return ApiError(503, "leader_unavailable", shard=shard, cause=cause)
+
         leader = self._registry.leader(shard)
         if leader is None:
-            raise unavailable
+            raise unavailable("no alive leader")
         params = {"w": self._w, **({} if sk is None else {"sk": sk})}
         try:
             response = await self._client.request(
                 method, self._url(leader, table, pk), params=params, **kwargs
             )
-        except httpx.TransportError:  # includes timeouts
-            raise unavailable from None
+        except httpx.TransportError as exc:  # includes timeouts
+            raise unavailable(type(exc).__name__) from None
+        upstream = f"upstream {response.status_code} from {leader.replica_id}"
         if response.status_code == STATUS_NOT_LEADER:
-            raise unavailable
+            raise unavailable(upstream)
         if response.status_code == STATUS_UNAVAILABLE:
             body = response.json()
-            raise ApiError(503, body["error"], **{k: v for k, v in body.items() if k == "version"})
+            version = {k: v for k, v in body.items() if k == "version"}
+            raise ApiError(503, body["error"], cause=f"{upstream} (shard {shard})", **version)
         if response.status_code >= STATUS_ERROR_FLOOR:
-            raise ApiError(502, "shard_unavailable", shard=shard)
+            raise ApiError(502, "shard_unavailable", shard=shard, cause=upstream)
         return response
 
     async def _read(self, table: str, pk: str, sk: str | None) -> dict | None:
         """The highest-version entry among R answers (tombstones included), or None."""
         shard = self._shard(table, pk)
-        no_quorum = ApiError(503, "read_quorum_not_reached", shard=shard)
+
+        def no_quorum(cause: str) -> ApiError:
+            return ApiError(503, "read_quorum_not_reached", shard=shard, cause=cause)
+
         replicas = self._registry.read_set(shard, self._r)
         if len(replicas) < self._r:
-            raise no_quorum
+            raise no_quorum(f"{len(replicas)}/{self._r} alive replicas")
         params = {} if sk is None else {"sk": sk}
         answers = await asyncio.gather(
             *(self._fetch(self._url(rep, table, pk), params) for rep in replicas)
         )
-        answered = [(rep, e) for rep, e in zip(replicas, answers, strict=True) if e is not MISSING]
+        pairs = list(zip(replicas, answers, strict=True))
+        answered = [(rep, e) for rep, e in pairs if not isinstance(e, Missing)]
         if len(answered) < self._r:
-            raise no_quorum
+            missing = [
+                f"{rep.replica_id}: {e.reason}" for rep, e in pairs if isinstance(e, Missing)
+            ]
+            raise no_quorum(", ".join(missing))
         winner = max(
             (e for _, e in answered if e is not None), key=lambda e: e["version"], default=None
         )
@@ -108,14 +126,16 @@ class ReplicatedBackend:
         return winner
 
     async def _fetch(self, url: str, params: dict):
-        """Entry json, None for 404, MISSING for any failure to answer."""
+        """Entry json, None for 404, Missing for any failure to answer."""
         try:
             response = await self._client.get(url, params=params)
-        except httpx.TransportError:
-            return MISSING
+        except httpx.TransportError as exc:
+            return Missing(type(exc).__name__)
         if response.status_code == STATUS_NOT_FOUND:
             return None
-        return response.json() if response.status_code == STATUS_OK else MISSING
+        if response.status_code == STATUS_OK:
+            return response.json()
+        return Missing(f"upstream {response.status_code}")
 
     async def _repair(self, replica: ReplicaRecord, entry: dict) -> None:
         """Best effort: a failed repair is logged; the replica's log catch-up still converges."""
