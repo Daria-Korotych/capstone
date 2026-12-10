@@ -75,16 +75,19 @@ def make_app(net, tmp_path, replica_id):
     return app
 
 
-def see_followers(app, net, *follower_ids):
+def see_followers(app, net, *follower_ids, reported_offset=None):
+    """Membership as the coordinator reports it; `reported_offset` simulates a stale view."""
     replicas = [ReplicaInfo(LEADER_ID, f"http://{LEADER_HOST}", "leader", True, 0)]
     for fid in follower_ids:
         last = net.apps[HOSTS[fid]].state.replica.log.last_offset
+        if reported_offset is not None:
+            last = reported_offset
         replicas.append(ReplicaInfo(fid, f"http://{HOSTS[fid]}", "follower", True, last))
     app.state.membership.update(replicas)
 
 
-async def recover_leader(app, net, *follower_ids):
-    see_followers(app, net, *follower_ids)
+async def recover_leader(app, net, *follower_ids, reported_offset=None):
+    see_followers(app, net, *follower_ids, reported_offset=reported_offset)
     return await recover(net.client, app.state.replica, app.state.membership, N)
 
 
@@ -186,16 +189,20 @@ async def test_lagging_follower_gets_range_on_gap(cluster):
     await eventually(lambda: offsets(apps[F1_ID]) == LAGGING_WRITES + 1)
 
 
-async def test_leader_recovers_tail_from_follower(cluster, tmp_path):
-    net, apps = cluster
+async def crash_leader(net, apps, tmp_path):
+    """Leader acks WRITES_BEFORE_CRASH on all replicas, then restarts with a truncated log."""
     for i in range(WRITES_BEFORE_CRASH):
         assert (await put(net, pk=f"k{i}", w=N)).status_code == CREATED
     await apps[LEADER_ID].state.replica.replicator.close()
     log_path = tmp_path / LEADER_ID / LOG_FILE
     lines = log_path.read_text().splitlines(keepends=True)
     log_path.write_text("".join(lines[:LINES_KEPT_AFTER_CRASH]))
+    return make_app(net, tmp_path, LEADER_ID)
 
-    leader = make_app(net, tmp_path, LEADER_ID)
+
+async def test_leader_recovers_tail_from_follower(cluster, tmp_path):
+    net, apps = cluster
+    leader = await crash_leader(net, apps, tmp_path)
     assert offsets(leader) == LINES_KEPT_AFTER_CRASH
     recovering = await put(net)
     assert recovering.status_code == UNAVAILABLE
@@ -217,3 +224,13 @@ async def test_recovery_waits_for_all_followers(tmp_path):
     leader = apps[LEADER_ID]
     assert not await recover_leader(leader, net, F1_ID)
     assert not leader.state.replica.ready
+
+
+async def test_recovery_pulls_despite_stale_membership_offsets(cluster, tmp_path):
+    net, apps = cluster
+    leader = await crash_leader(net, apps, tmp_path)
+    stale = LINES_KEPT_AFTER_CRASH
+    assert await recover_leader(leader, net, *FOLLOWER_IDS, reported_offset=stale)
+    assert offsets(leader) == WRITES_BEFORE_CRASH
+    response = await put(net)
+    assert response.headers["ETag"] == f'"{WRITES_BEFORE_CRASH + 1}"'

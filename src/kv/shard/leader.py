@@ -130,12 +130,15 @@ class Replicator:
 async def recover(
     client: httpx.AsyncClient, replica: Replica, membership: Membership, n: int
 ) -> bool:
-    """Leader start (spec R2): pull a tail lost from our log from the most advanced follower."""
+    """Leader start (spec R2): pull any tail lost from our log before taking writes.
+
+    Every alive follower is asked: membership offsets may be a heartbeat stale, and reusing
+    an offset a follower already holds would count a false ack for a different entry.
+    """
     followers = membership.followers(replica.settings.replica_id)
     if len(followers) < n - 1:
         return False
-    best = max(followers, key=lambda f: f.last_offset)
-    if best.last_offset > replica.log.last_offset:
-        await catch_up(client, best.url, replica, PAGE)
+    for follower in followers:
+        await catch_up(client, follower.url, replica, PAGE)
     replica.ready = True
     return True
