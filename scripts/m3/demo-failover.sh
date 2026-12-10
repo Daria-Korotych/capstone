@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
-# Usage: demo-failover.sh [compose|aws]. Spec R6: a follower misses a write, R=1 reads it stale, R=2 repairs it.
+# Usage: demo-failover.sh [compose | aws <Owner>]. Spec R6: a follower misses a write, R=1 reads it stale, R=2 repairs it.
 set -euo pipefail
 
+usage() { echo "usage: demo-failover.sh [compose | aws <Owner>]" >&2; exit 2; }
 mode="${1:-compose}"
 case "$mode" in
-  compose) ;;
-  aws) echo "aws mode: Task 9" >&2; exit 2 ;;
-  *) echo "usage: demo-failover.sh [compose|aws]" >&2; exit 2 ;;
+  compose) tools="curl jq docker" ;;
+  aws) [ $# -eq 2 ] || usage; owner=$2; tools="curl jq aws ssh ssh-keygen" ;;
+  *) usage ;;
 esac
 
-for tool in curl jq docker; do
+for tool in $tools; do
   command -v "$tool" >/dev/null || { echo "DEMO FAILED: $tool is required" >&2; exit 1; }
 done
 
-base=http://localhost:8080
+dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 victim=shard-1-r3
-victim_url=http://localhost:8093
-leader_url=http://localhost:8091
 max_key_probes=40
 settle_reads=6
 ready_timeout_s=40
@@ -40,17 +39,41 @@ wait_for() { # <description> <command...>
 }
 
 # --- mode adapters: the only code that differs between compose and aws ---
-stop_replica() { docker compose stop "$1" >/dev/null; }
-start_replica() { # <service> <catchup true|false>
-  KV_R3_CATCHUP=$2 docker compose up -d --no-deps "$1" >/dev/null
-}
-set_quorum() { # <W> <R>
-  KV_W=$1 KV_R=$2 docker compose up -d --no-deps --force-recreate coordinator >/dev/null
-}
-replica_item() { curl -s "$victim_url/internal/items/$table/$key"; }
-leader_has() { curl -sf "$leader_url/internal/items/$table/$1" >/dev/null; }
-replica_has_key() { curl -sf "$victim_url/internal/items/$table/$key"; }
-replica_ready() { [ "$(curl -sf "$victim_url/health" | jq -r .ready)" = true ]; }
+# replica_get/replica_has take <leader|victim> <path>: the shard-1 leader (r1) or the demo victim (r3).
+if [ "$mode" = compose ]; then
+  base=http://localhost:8080
+  replica_url() { if [ "$1" = leader ]; then echo http://localhost:8091; else echo http://localhost:8093; fi; }
+  stop_replica() { docker compose stop "$1" >/dev/null; }
+  start_replica() { # <service> <catchup true|false>
+    KV_R3_CATCHUP=$2 docker compose up -d --no-deps "$1" >/dev/null
+  }
+  set_quorum() { # <W> <R>
+    KV_W=$1 KV_R=$2 docker compose up -d --no-deps --force-recreate coordinator >/dev/null
+  }
+  replica_get() { curl -s "$(replica_url "$1")$2"; }
+  replica_has() { curl -sf "$(replica_url "$1")$2" >/dev/null; }
+  close_mode() { :; }
+else
+  source "$dir/../env.sh"
+  "$dir/../check-session.sh" >/dev/null
+  source "$dir/ec2-ssh.sh"
+  base=$(aws cloudformation describe-stacks --stack-name kv-app --region "$AWS_REGION" \
+    --query "Stacks[0].Outputs[?OutputKey=='CoordinatorUrl'].OutputValue" --output text)
+  # Replica ports are private: internal reads run on the replica host itself.
+  replica_host() { if [ "$1" = leader ]; then echo kv-dev-shard-1-r1; else echo "kv-dev-$victim"; fi; }
+  stop_replica() { ec2_ssh "kv-dev-$1" sudo docker stop kv >/dev/null; }
+  start_replica() { # <replica> <catchup true|false>
+    ec2_ssh "kv-dev-$1" "sudo sed -i 's/^KV_CATCHUP=.*/KV_CATCHUP=$2/' /etc/kv.env && sudo /usr/local/bin/kv-run" >/dev/null
+  }
+  set_quorum() { "$dir/set-quorum.sh" "$owner" "$1" "$2" >/dev/null; }
+  replica_get() { ec2_ssh "$(replica_host "$1")" "curl -s http://localhost:8081$2"; }
+  replica_has() { ec2_ssh "$(replica_host "$1")" "curl -sf -o /dev/null http://localhost:8081$2"; }
+  close_mode() { ec2_ssh_close; }
+fi
+replica_item() { replica_get victim "/internal/items/$table/$key"; }
+leader_has() { replica_has leader "/internal/items/$table/$1"; }
+replica_has_key() { replica_has victim "/internal/items/$table/$key"; }
+replica_ready() { [ "$(replica_get victim /health | jq -r .ready)" = true ]; }
 cluster_ready() {
   curl -sf "$base/shards" | jq -e 'length == 2 and all(.[]; (.replicas | length) == 3 and all(.replicas[]; .alive))'
 }
@@ -64,11 +87,12 @@ cleanup() {
     start_replica "$victim" true || true
     set_quorum 2 2 || true
   fi
+  close_mode
 }
 trap cleanup EXIT
 
-entry_version() { curl -s "$1/internal/items/$table/$key" | jq -r '.version // "none"'; }
-show_versions() { echo "entry version: leader $(entry_version "$leader_url"), $victim $(entry_version "$victim_url")"; }
+entry_version() { replica_get "$1" "/internal/items/$table/$key" | jq -r '.version // "none"'; }
+show_versions() { echo "entry version: leader $(entry_version leader), $victim $(entry_version victim)"; }
 get_value() { curl -s "$base/tables/$table/items/$key" | jq -r '.v // "none"'; }
 
 step "0. cluster at W=2 R=2"
@@ -120,14 +144,14 @@ echo "read at R=2: $(get_value)"
 
 step "6. read repair: $victim must hold the second write"
 # Entry versions are log offsets, so "version 2" means the second write, compared against the leader's entry.
-leader_version() { curl -s "$leader_url/internal/items/$table/$key" | jq -r .version; }
+leader_version() { replica_get leader "/internal/items/$table/$key" | jq -r .version; }
 deadline=$((SECONDS + repair_timeout_s))
 until [ "$(replica_item | jq -r '.version // empty')" = "$(leader_version)" ]; do
   [ "$SECONDS" -lt "$deadline" ] || fail "$victim still lacks the second write: $(replica_item)"
   get_value >/dev/null
   sleep 1
 done
-echo "second write (v2) on $victim: entry version $(entry_version "$victim_url") == leader's $(entry_version "$leader_url")"
+echo "second write (v2) on $victim: entry version $(entry_version victim) == leader's $(entry_version leader)"
 
 step "restore catch-up on $victim"
 start_replica "$victim" true

@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: kv application - coordinator and two shards on EC2 in a public subnet (ADR 0008)
+Description: kv application - coordinator and two 3-replica shards on EC2 across two AZs (ADR 0008, 0013)
 
 Parameters:
   ImageTag:
@@ -34,7 +34,7 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-coordinator-sg }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m2 }
+        - { Key: Milestone, Value: m3 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -46,7 +46,7 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-shard-sg }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m2 }
+        - { Key: Milestone, Value: m3 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -63,6 +63,9 @@ Resources:
   CoordinatorSsh:
     Type: AWS::EC2::SecurityGroupIngress
     Properties: { GroupId: !Ref CoordinatorSg, IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref OperatorCidr }
+  ShardFromShards:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref ShardSg, IpProtocol: tcp, FromPort: 8081, ToPort: 8081, SourceSecurityGroupId: !Ref ShardSg }
   ShardFromCoordinator:
     Type: AWS::EC2::SecurityGroupIngress
     Properties: { GroupId: !Ref ShardSg, IpProtocol: tcp, FromPort: 8081, ToPort: 8081, SourceSecurityGroupId: !Ref CoordinatorSg }
@@ -96,9 +99,22 @@ Resources:
               [ "$i" -lt "$PULL_ATTEMPTS" ] || exit 1
               sleep "$PULL_DELAY_S"
             done
-            docker run -d --restart=always --name kv -p 8080:8080 -v kvdata:/data \
-              -e KV_ROLE=coordinator -e KV_MODE=sharded -e KV_PORT=8080 \
-              $IMAGE
+            cat > /etc/kv.env <<EOF
+            KV_ROLE=coordinator
+            KV_MODE=sharded
+            KV_PORT=8080
+            KV_N=3
+            KV_W=2
+            KV_R=2
+            EOF
+            # Re-run by set-quorum.sh after editing /etc/kv.env.
+            cat > /usr/local/bin/kv-run <<EOF
+            #!/bin/bash
+            docker rm -f kv >/dev/null 2>&1 || true
+            docker run -d --restart=always --name kv --env-file /etc/kv.env -v kvdata:/data -p 8080:8080 $IMAGE
+            EOF
+            chmod +x /usr/local/bin/kv-run
+            /usr/local/bin/kv-run
   Coordinator:
     Type: AWS::EC2::Instance
     Properties:
@@ -108,22 +124,18 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-coordinator }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m2 }
+        - { Key: Milestone, Value: m3 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
-  Shard1Lt:
+  # One template for all replicas: identity comes from instance tags read via IMDS.
+  ReplicaLt:
     Type: AWS::EC2::LaunchTemplate
     Properties:
       LaunchTemplateData:
         ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
         InstanceType: !Ref InstanceType
-        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
-        NetworkInterfaces:
-          - DeviceIndex: 0
-            AssociatePublicIpAddress: true
-            Groups: [!Ref ShardSg]
-            SubnetId: !ImportValue kv-network-PublicSubnet1Id
+        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled, InstanceMetadataTags: enabled }
         UserData:
           Fn::Base64: !Sub |
             #!/bin/bash
@@ -131,80 +143,163 @@ Resources:
             PULL_ATTEMPTS=10
             PULL_DELAY_S=15
             IMAGE=${ImageRepo}:${ImageTag}
-            dnf install -y docker
-            systemctl enable --now docker
             set +x
             TOKEN=$(curl -fsX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
-            IP=$(curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+            md() { curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" "http://169.254.169.254/latest/meta-data/$1"; }
+            IP=$(md local-ipv4)
+            SHARD_ID=$(md tags/instance/KvShardId)
+            REPLICA_ID=$(md tags/instance/KvReplicaId)
+            REPLICA_ROLE=$(md tags/instance/KvReplicaRole)
             set -x
+            cat > /etc/kv.env <<EOF
+            KV_ROLE=shard
+            KV_PORT=8081
+            KV_SHARD_ID=$SHARD_ID
+            KV_REPLICA_ID=$REPLICA_ID
+            KV_REPLICA_ROLE=$REPLICA_ROLE
+            KV_ADVERTISE_URL=http://$IP:8081
+            KV_COORDINATOR_URL=http://${Coordinator.PrivateIp}:8080
+            KV_CATCHUP=true
+            EOF
+            # Re-run by set-quorum.sh and demo-failover.sh after editing /etc/kv.env.
+            cat > /usr/local/bin/kv-run <<EOF
+            #!/bin/bash
+            docker rm -f kv >/dev/null 2>&1 || true
+            docker run -d --restart=always --name kv --env-file /etc/kv.env -v kvdata:/data -p 8081:8081 $IMAGE
+            EOF
+            chmod +x /usr/local/bin/kv-run
+            dnf install -y docker
+            systemctl enable --now docker
             for i in $(seq "$PULL_ATTEMPTS"); do
               docker pull "$IMAGE" && break
               [ "$i" -lt "$PULL_ATTEMPTS" ] || exit 1
               sleep "$PULL_DELAY_S"
             done
-            docker run -d --restart=always --name kv -p 8081:8081 \
-              -e KV_ROLE=shard -e KV_PORT=8081 -e KV_SHARD_ID=shard-1 \
-              -e KV_ADVERTISE_URL=http://$IP:8081 \
-              -e KV_COORDINATOR_URL=http://${Coordinator.PrivateIp}:8080 \
-              $IMAGE
-  Shard1:
+            /usr/local/bin/kv-run
+
+  Shard1R1:
     Type: AWS::EC2::Instance
     Properties:
       LaunchTemplate:
-        LaunchTemplateId: !Ref Shard1Lt
-        Version: !GetAtt Shard1Lt.LatestVersionNumber
+        LaunchTemplateId: !Ref ReplicaLt
+        Version: !GetAtt ReplicaLt.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref ShardSg]
+          SubnetId: !ImportValue kv-network-PublicSubnet1Id
       Tags:
-        - { Key: Name, Value: kv-dev-shard-1 }
+        - { Key: Name, Value: kv-dev-shard-1-r1 }
+        - { Key: KvShardId, Value: shard-1 }
+        - { Key: KvReplicaId, Value: r1 }
+        - { Key: KvReplicaRole, Value: leader }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m2 }
+        - { Key: Milestone, Value: m3 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
-  Shard2Lt:
-    Type: AWS::EC2::LaunchTemplate
-    Properties:
-      LaunchTemplateData:
-        ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
-        InstanceType: !Ref InstanceType
-        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
-        NetworkInterfaces:
-          - DeviceIndex: 0
-            AssociatePublicIpAddress: true
-            Groups: [!Ref ShardSg]
-            SubnetId: !ImportValue kv-network-PublicSubnet1Id
-        UserData:
-          Fn::Base64: !Sub |
-            #!/bin/bash
-            set -euxo pipefail
-            PULL_ATTEMPTS=10
-            PULL_DELAY_S=15
-            IMAGE=${ImageRepo}:${ImageTag}
-            dnf install -y docker
-            systemctl enable --now docker
-            set +x
-            TOKEN=$(curl -fsX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
-            IP=$(curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
-            set -x
-            for i in $(seq "$PULL_ATTEMPTS"); do
-              docker pull "$IMAGE" && break
-              [ "$i" -lt "$PULL_ATTEMPTS" ] || exit 1
-              sleep "$PULL_DELAY_S"
-            done
-            docker run -d --restart=always --name kv -p 8081:8081 \
-              -e KV_ROLE=shard -e KV_PORT=8081 -e KV_SHARD_ID=shard-2 \
-              -e KV_ADVERTISE_URL=http://$IP:8081 \
-              -e KV_COORDINATOR_URL=http://${Coordinator.PrivateIp}:8080 \
-              $IMAGE
-  Shard2:
+  Shard1R2:
     Type: AWS::EC2::Instance
     Properties:
       LaunchTemplate:
-        LaunchTemplateId: !Ref Shard2Lt
-        Version: !GetAtt Shard2Lt.LatestVersionNumber
+        LaunchTemplateId: !Ref ReplicaLt
+        Version: !GetAtt ReplicaLt.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref ShardSg]
+          SubnetId: !ImportValue kv-network-PublicSubnet1Id
       Tags:
-        - { Key: Name, Value: kv-dev-shard-2 }
+        - { Key: Name, Value: kv-dev-shard-1-r2 }
+        - { Key: KvShardId, Value: shard-1 }
+        - { Key: KvReplicaId, Value: r2 }
+        - { Key: KvReplicaRole, Value: follower }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m2 }
+        - { Key: Milestone, Value: m3 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  Shard1R3:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ReplicaLt
+        Version: !GetAtt ReplicaLt.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref ShardSg]
+          SubnetId: !ImportValue kv-network-PublicSubnet2Id
+      Tags:
+        - { Key: Name, Value: kv-dev-shard-1-r3 }
+        - { Key: KvShardId, Value: shard-1 }
+        - { Key: KvReplicaId, Value: r3 }
+        - { Key: KvReplicaRole, Value: follower }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m3 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  Shard2R1:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ReplicaLt
+        Version: !GetAtt ReplicaLt.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref ShardSg]
+          SubnetId: !ImportValue kv-network-PublicSubnet1Id
+      Tags:
+        - { Key: Name, Value: kv-dev-shard-2-r1 }
+        - { Key: KvShardId, Value: shard-2 }
+        - { Key: KvReplicaId, Value: r1 }
+        - { Key: KvReplicaRole, Value: leader }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m3 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  Shard2R2:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ReplicaLt
+        Version: !GetAtt ReplicaLt.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref ShardSg]
+          SubnetId: !ImportValue kv-network-PublicSubnet1Id
+      Tags:
+        - { Key: Name, Value: kv-dev-shard-2-r2 }
+        - { Key: KvShardId, Value: shard-2 }
+        - { Key: KvReplicaId, Value: r2 }
+        - { Key: KvReplicaRole, Value: follower }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m3 }
+        - { Key: Owner, Value: !Ref Owner }
+        - { Key: Environment, Value: dev }
+
+  Shard2R3:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ReplicaLt
+        Version: !GetAtt ReplicaLt.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref ShardSg]
+          SubnetId: !ImportValue kv-network-PublicSubnet2Id
+      Tags:
+        - { Key: Name, Value: kv-dev-shard-2-r3 }
+        - { Key: KvShardId, Value: shard-2 }
+        - { Key: KvReplicaId, Value: r3 }
+        - { Key: KvReplicaRole, Value: follower }
+        - { Key: Project, Value: capstone-kv }
+        - { Key: Milestone, Value: m3 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
