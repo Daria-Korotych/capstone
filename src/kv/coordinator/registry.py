@@ -20,6 +20,9 @@ class ReplicaRecord:
     last_seen: float
     restarts: int = 0
     follower_acks: dict[str, FollowerAck] | None = None
+    # False after a restart until this replica reaches the leader's ack: a truncated log
+    # would otherwise hide behind a stale-high ack.
+    acks_trusted: bool = True
 
 
 class ReplicaRegistry:
@@ -64,6 +67,7 @@ class ReplicaRegistry:
                 if rec.incarnation != hb.incarnation:
                     rec.restarts += 1
                     rec.incarnation = hb.incarnation
+                    rec.acks_trusted = False
                 rec.url = str(hb.url).rstrip("/")
                 rec.role = hb.role
                 rec.last_offset = hb.last_offset
@@ -152,7 +156,9 @@ class ReplicaRegistry:
         if leader is not None and leader.follower_acks is not None:
             ref = leader
             ack = leader.follower_acks.get(rec.replica_id)
-            if ack is not None and ack.offset > acked_offset:
+            if ack is not None and not rec.acks_trusted and rec.last_offset >= ack.offset:
+                rec.acks_trusted = True
+            if ack is not None and rec.acks_trusted and ack.offset > acked_offset:
                 acked_offset, acked_ts = ack.offset, ack.ts
         else:
             ref = self._reference(shard_id, now)

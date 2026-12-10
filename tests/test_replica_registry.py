@@ -38,6 +38,9 @@ SKEW_R2_LAG = 5
 SKEW_R2_LAG_S = 0.5
 SKEW_R3_LAG = 10
 SKEW_R3_LAG_S = 1.0
+ROUNDS_R1 = 6
+RESTARTED_OFFSET = 500
+RESTARTED_LAG = SKEW_LEADER_OFFSET - RESTARTED_OFFSET
 AHEAD_R2_OFFSET = 520
 AHEAD_R3_OFFSET = 510
 AHEAD_R3_LAG = AHEAD_R2_OFFSET - AHEAD_R3_OFFSET
@@ -171,7 +174,7 @@ def test_lag_ignores_heartbeat_skew(registry):
     assert (by_id["r1"].lag_records, by_id["r1"].lag_seconds) == (0, 0.0)
     assert (by_id["r2"].lag_records, by_id["r2"].lag_seconds) == (SKEW_R2_LAG, SKEW_R2_LAG_S)
     assert (by_id["r3"].lag_records, by_id["r3"].lag_seconds) == (SKEW_R3_LAG, SKEW_R3_LAG_S)
-    assert picks(registry, ALL_THREE) == {"r1", "r2", "r3"}
+    assert picks(registry, SINGLE_READ, rounds=ALL_THREE) == {"r1", "r2", "r3"}
 
 
 def test_leader_lag_is_zero_without_acks(registry):
@@ -221,3 +224,14 @@ def test_remove_drops_shard_from_ring(registry, ring):
     registry.remove(SHARD)
     assert ring.nodes == frozenset()
     assert registry.views() == []
+
+
+def test_restarted_follower_ignores_stale_leader_ack(registry):
+    acks = {"r2": ack(SKEW_R2_ACK, SKEW_R2_ACK_TS), "r3": ack(SKEW_LEADER_OFFSET, SKEW_LEADER_TS)}
+    registry.heartbeat(hb("r1", "leader", SKEW_LEADER_OFFSET, SKEW_LEADER_TS, follower_acks=acks))
+    registry.heartbeat(hb("r2", "follower", SKEW_R2_ACK, SKEW_R2_ACK_TS, incarnation="i1"))
+    registry.heartbeat(hb("r3", "follower", SKEW_LEADER_OFFSET, SKEW_LEADER_TS))
+    registry.heartbeat(hb("r2", "follower", RESTARTED_OFFSET, LEADER_TS, incarnation="i2"))
+    lag = {r.replica_id: r.lag_records for r in registry.views()[0].replicas}
+    assert lag["r2"] == RESTARTED_LAG
+    assert picks(registry, SINGLE_READ, rounds=ROUNDS_R1) == {"r1", "r3"}

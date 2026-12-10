@@ -7,7 +7,7 @@ import pytest
 from kv.settings import Settings
 from kv.shard.app import LOG_FILE, create_shard_app
 from kv.shard.heartbeat import heartbeat_body
-from kv.shard.leader import recover
+from kv.shard.leader import FollowerLink, recover
 from kv.shard.membership import ReplicaInfo
 
 SHARD_ID = "s1"
@@ -40,6 +40,7 @@ LAGGING_WRITES = 20
 WRITES_BEFORE_CRASH = 10
 LINES_KEPT_AFTER_CRASH = 7
 ACKED_WRITES = 5
+TRUNCATED_OFFSET = 2
 INCARNATION = "inc-1"
 
 
@@ -202,6 +203,34 @@ async def test_follower_link_tracks_acked_offset_and_ts(cluster):
     assert (link.acked_offset, link.acked_ts) == (ACKED_WRITES, last_entry.ts)
     body = heartbeat_body(leader.settings, leader, INCARNATION)
     assert body["follower_acks"][F1_ID] == {"offset": ACKED_WRITES, "ts": last_entry.ts}
+
+
+async def test_follower_link_ack_drops_to_gap_offset(cluster):
+    net, apps = cluster
+    leader = apps[LEADER_ID].state.replica
+    for i in range(ACKED_WRITES):
+        assert (await put(net, pk=f"k{i}", w=N)).status_code == CREATED
+    entries = leader.log.read_after(0, ACKED_WRITES)
+    replies = iter(
+        [httpx.Response(CONFLICT, json={"error": "gap", "last_offset": TRUNCATED_OFFSET})]
+    )
+
+    def truncated_follower(request):
+        reply = next(replies, None)
+        if reply is None:
+            raise httpx.ConnectError("connection refused", request=request)
+        return reply
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(truncated_follower))
+    link = FollowerLink(client, f"http://{F1_HOST}", leader.log)
+    link.acked_offset, link.acked_ts = ACKED_WRITES, entries[-1].ts
+    with pytest.raises(httpx.ConnectError):
+        await link.send(entries[-1])
+    await link.close()
+    assert (link.acked_offset, link.acked_ts) == (
+        TRUNCATED_OFFSET,
+        entries[TRUNCATED_OFFSET - 1].ts,
+    )
 
 
 async def crash_leader(net, apps, tmp_path):

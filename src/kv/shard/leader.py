@@ -69,6 +69,10 @@ class FollowerLink:
             if resp.status_code != GAP:
                 resp.raise_for_status()
             last = resp.json()["last_offset"]
+            if resp.status_code == GAP and last < self.acked_offset:
+                # The follower lost entries it had acked (restart with a truncated log).
+                self.acked_offset = last
+                self.acked_ts = self._log.read_after(last - 1, 1)[0].ts if last > 0 else 0.0
             if last >= target:
                 return
             entries = self._log.read_after(last, PAGE)

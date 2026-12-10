@@ -80,7 +80,7 @@ def create_coordinator_app(
             log.warning(
                 "%s %s -> %d %s cause=%s",
                 request.method,
-                request.url.path,
+                getattr(request.scope.get("route"), "path", "-"),  # template: no keys in logs
                 exc.status,
                 exc.body,
                 exc.cause or "-",

@@ -297,6 +297,7 @@ async def test_coordinator_logs_5xx_reason(cluster, caplog):
         assert (await cluster.get(item_url())).status_code == UNAVAILABLE
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("read_quorum_not_reached" in m and owner in m for m in warnings)
+    assert not any(PK in m.split() or f"/{PK}" in m for m in warnings)
 
 
 async def test_read_transport_errors_count_as_missing(cluster):
