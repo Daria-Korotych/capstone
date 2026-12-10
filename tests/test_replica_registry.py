@@ -1,0 +1,163 @@
+from collections import Counter
+
+import pytest
+
+from kv.coordinator.models import ReplicaHeartbeat
+from kv.coordinator.registry import ReplicaRegistry
+from kv.ring import HashRing
+from kv.settings import DEFAULT_VNODES
+
+SHARD = "shard-1"
+DEAD_AFTER_S = 6.0
+JUST_ALIVE_S = 5.9
+JUST_DEAD_S = 6.1
+MAX_LAG = 100
+LEADER_OFFSET = 500
+LEADER_TS = 100.0
+FOLLOWER_OFFSET = 380
+FOLLOWER_TS = 97.5
+EXPECTED_LAG_RECORDS = 120
+EXPECTED_LAG_SECONDS = 2.5
+READ_QUORUM = 2
+ROUNDS = 30_000
+PICKS_PER_REPLICA = ROUNDS * READ_QUORUM // 3
+TOLERANCE = 0.05
+RING_KEY = "users␟u1"
+URL = "http://r:8000"
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def hb(
+    replica_id,
+    role="follower",
+    offset=LEADER_OFFSET,
+    ts=LEADER_TS,
+    incarnation="i1",
+    shard=SHARD,
+    url=URL,
+):
+    return ReplicaHeartbeat(
+        shard_id=shard,
+        replica_id=replica_id,
+        url=url,
+        role=role,
+        incarnation=incarnation,
+        last_offset=offset,
+        last_ts=ts,
+    )
+
+
+@pytest.fixture
+def clock():
+    return FakeClock()
+
+
+@pytest.fixture
+def ring():
+    return HashRing(DEFAULT_VNODES)
+
+
+@pytest.fixture
+def registry(ring, clock):
+    return ReplicaRegistry(ring, DEAD_AFTER_S, MAX_LAG, clock)
+
+
+def three_replicas(registry):
+    registry.heartbeat(hb("a", "leader"))
+    registry.heartbeat(hb("b"))
+    registry.heartbeat(hb("c"))
+
+
+def test_new_shard_joins_ring_once(registry, ring):
+    three_replicas(registry)
+    assert ring.nodes == {SHARD}
+    m2 = HashRing(DEFAULT_VNODES)
+    m2.add(SHARD)
+    assert registry.shard_for_key(RING_KEY) == m2.node_for(RING_KEY)
+
+
+def test_heartbeat_reports_new_then_known(registry):
+    assert registry.heartbeat(hb("a", "leader"))[0] is True
+    is_new, view = registry.heartbeat(hb("a", "leader"))
+    assert is_new is False
+    assert [r.replica_id for r in view.replicas] == ["a"]
+
+
+def test_replica_dead_after_timeout(registry, clock):
+    three_replicas(registry)
+    clock.now = JUST_ALIVE_S
+    assert all(r.alive for r in registry.views()[0].replicas)
+    clock.now = JUST_DEAD_S
+    assert not any(r.alive for r in registry.views()[0].replicas)
+    assert registry.read_set(SHARD, READ_QUORUM) == []
+
+
+def test_incarnation_change_counts_restart(registry):
+    registry.heartbeat(hb("a", incarnation="i1"))
+    registry.heartbeat(hb("a", incarnation="i1"))
+    registry.heartbeat(hb("a", incarnation="i2"))
+    assert registry._shards[SHARD]["a"].restarts == 1
+
+
+def test_url_and_role_update_on_heartbeat(registry):
+    registry.heartbeat(hb("a", "follower"))
+    registry.heartbeat(hb("a", "leader", url="http://new:8000"))
+    leader = registry.leader(SHARD)
+    assert leader.url == "http://new:8000/"
+    assert leader.replica_id == "a"
+
+
+def test_lag_records_and_seconds(registry):
+    registry.heartbeat(hb("a", "leader", LEADER_OFFSET, LEADER_TS))
+    registry.heartbeat(hb("b", "follower", FOLLOWER_OFFSET, FOLLOWER_TS))
+    by_id = {r.replica_id: r for r in registry.views()[0].replicas}
+    assert by_id["b"].lag_records == EXPECTED_LAG_RECORDS
+    assert by_id["b"].lag_seconds == EXPECTED_LAG_SECONDS
+    assert by_id["a"].lag_records == 0
+    assert by_id["a"].lag_seconds == 0.0
+
+
+def test_lagging_replica_excluded_from_reads(registry):
+    registry.heartbeat(hb("a", "leader", LEADER_OFFSET, LEADER_TS))
+    registry.heartbeat(hb("b", "follower", FOLLOWER_OFFSET, FOLLOWER_TS))
+    assert [r.replica_id for r in registry.read_set(SHARD, READ_QUORUM)] == ["a"]
+    registry.heartbeat(hb("b", "follower", LEADER_OFFSET, LEADER_TS))
+    assert {r.replica_id for r in registry.read_set(SHARD, READ_QUORUM)} == {"a", "b"}
+
+
+def test_read_set_round_robin_even(registry):
+    three_replicas(registry)
+    picks = Counter(
+        r.replica_id for _ in range(ROUNDS) for r in registry.read_set(SHARD, READ_QUORUM)
+    )
+    for replica_id in "abc":
+        assert picks[replica_id] == pytest.approx(PICKS_PER_REPLICA, rel=TOLERANCE)
+
+
+def test_read_set_counter_rotates_when_short(registry):
+    registry.heartbeat(hb("a", "leader"))
+    assert len(registry.read_set(SHARD, READ_QUORUM)) == 1
+    assert registry._read_counters[SHARD] == 1
+
+
+def test_no_alive_leader(registry, clock):
+    registry.heartbeat(hb("a", "leader"))
+    registry.heartbeat(hb("b"))
+    clock.now = JUST_ALIVE_S
+    registry.heartbeat(hb("b"))
+    clock.now = JUST_DEAD_S
+    assert registry.leader(SHARD) is None
+
+
+def test_remove_drops_shard_from_ring(registry, ring):
+    three_replicas(registry)
+    registry.remove(SHARD)
+    assert ring.nodes == frozenset()
+    assert registry.views() == []
