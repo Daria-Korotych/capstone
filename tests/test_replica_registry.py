@@ -24,6 +24,25 @@ PICKS_PER_REPLICA = ROUNDS * READ_QUORUM // 3
 TOLERANCE = 0.05
 RING_KEY = "users␟u1"
 URL = "http://r:8000"
+SINGLE_READ = 1
+ALL_THREE = 3
+SKEW_LEADER_OFFSET = 1000
+SKEW_LEADER_TS = 200.0
+SKEW_R2_ACK = 995
+SKEW_R2_ACK_TS = 199.5
+SKEW_R3_ACK = 990
+SKEW_R3_ACK_TS = 199.0
+SKEW_R2_OWN = 800
+SKEW_R3_OWN = 790
+SKEW_R2_LAG = 5
+SKEW_R2_LAG_S = 0.5
+SKEW_R3_LAG = 10
+SKEW_R3_LAG_S = 1.0
+AHEAD_R2_OFFSET = 520
+AHEAD_R3_OFFSET = 510
+AHEAD_R3_LAG = AHEAD_R2_OFFSET - AHEAD_R3_OFFSET
+LAGGING_R2_ACK = SKEW_LEADER_OFFSET - 150
+LAGGING_R3_ACK = SKEW_LEADER_OFFSET - 160
 
 
 class FakeClock:
@@ -42,6 +61,7 @@ def hb(
     incarnation="i1",
     shard=SHARD,
     url=URL,
+    follower_acks=None,
 ):
     return ReplicaHeartbeat(
         shard_id=shard,
@@ -51,6 +71,7 @@ def hb(
         incarnation=incarnation,
         last_offset=offset,
         last_ts=ts,
+        follower_acks=follower_acks,
     )
 
 
@@ -125,12 +146,50 @@ def test_lag_records_and_seconds(registry):
     assert by_id["a"].lag_seconds == 0.0
 
 
+def picks(registry, r, rounds=READ_QUORUM):
+    return {rec.replica_id for _ in range(rounds) for rec in registry.read_set(SHARD, r)}
+
+
 def test_lagging_replica_excluded_from_reads(registry):
     registry.heartbeat(hb("a", "leader", LEADER_OFFSET, LEADER_TS))
     registry.heartbeat(hb("b", "follower", FOLLOWER_OFFSET, FOLLOWER_TS))
-    assert [r.replica_id for r in registry.read_set(SHARD, READ_QUORUM)] == ["a"]
+    assert picks(registry, SINGLE_READ) == {"a"}
     registry.heartbeat(hb("b", "follower", LEADER_OFFSET, LEADER_TS))
-    assert {r.replica_id for r in registry.read_set(SHARD, READ_QUORUM)} == {"a", "b"}
+    assert picks(registry, SINGLE_READ) == {"a", "b"}
+
+
+def ack(offset, ts):
+    return {"offset": offset, "ts": ts}
+
+
+def test_lag_ignores_heartbeat_skew(registry):
+    acks = {"r2": ack(SKEW_R2_ACK, SKEW_R2_ACK_TS), "r3": ack(SKEW_R3_ACK, SKEW_R3_ACK_TS)}
+    registry.heartbeat(hb("r1", "leader", SKEW_LEADER_OFFSET, SKEW_LEADER_TS, follower_acks=acks))
+    registry.heartbeat(hb("r2", "follower", SKEW_R2_OWN, LEADER_TS))
+    registry.heartbeat(hb("r3", "follower", SKEW_R3_OWN, LEADER_TS))
+    by_id = {r.replica_id: r for r in registry.views()[0].replicas}
+    assert (by_id["r1"].lag_records, by_id["r1"].lag_seconds) == (0, 0.0)
+    assert (by_id["r2"].lag_records, by_id["r2"].lag_seconds) == (SKEW_R2_LAG, SKEW_R2_LAG_S)
+    assert (by_id["r3"].lag_records, by_id["r3"].lag_seconds) == (SKEW_R3_LAG, SKEW_R3_LAG_S)
+    assert picks(registry, ALL_THREE) == {"r1", "r2", "r3"}
+
+
+def test_leader_lag_is_zero_without_acks(registry):
+    registry.heartbeat(hb("r1", "leader", LEADER_OFFSET, LEADER_TS))
+    registry.heartbeat(hb("r2", "follower", AHEAD_R2_OFFSET, LEADER_TS))
+    registry.heartbeat(hb("r3", "follower", AHEAD_R3_OFFSET, LEADER_TS))
+    lag = {r.replica_id: r.lag_records for r in registry.views()[0].replicas}
+    assert lag == {"r1": 0, "r2": 0, "r3": AHEAD_R3_LAG}
+
+
+def test_read_set_tops_up_with_lagging_when_short(registry):
+    acks = {"r2": ack(LAGGING_R2_ACK, LEADER_TS), "r3": ack(LAGGING_R3_ACK, LEADER_TS)}
+    registry.heartbeat(hb("r1", "leader", SKEW_LEADER_OFFSET, SKEW_LEADER_TS, follower_acks=acks))
+    registry.heartbeat(hb("r2", "follower", LAGGING_R2_ACK, LEADER_TS))
+    registry.heartbeat(hb("r3", "follower", LAGGING_R3_ACK, LEADER_TS))
+    for _ in range(READ_QUORUM):
+        chosen = registry.read_set(SHARD, READ_QUORUM)
+        assert [r.replica_id for r in chosen] == ["r1", "r2"]
 
 
 def test_read_set_round_robin_even(registry):

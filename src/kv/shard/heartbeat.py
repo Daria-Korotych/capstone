@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 
 
 def heartbeat_body(settings: Settings, replica: Replica, incarnation: str) -> dict:
-    return {
+    body = {
         "shard_id": settings.shard_id,
         "replica_id": settings.replica_id,
         "url": settings.advertise_url,
@@ -21,6 +21,9 @@ def heartbeat_body(settings: Settings, replica: Replica, incarnation: str) -> di
         "last_offset": replica.log.last_offset,
         "last_ts": replica.log.last_ts,
     }
+    if settings.replica_role == "leader" and replica.replicator is not None:
+        body["follower_acks"] = replica.replicator.follower_acks()
+    return body
 
 
 async def heartbeat_loop(

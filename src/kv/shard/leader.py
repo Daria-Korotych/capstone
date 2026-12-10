@@ -22,6 +22,9 @@ class FollowerLink:
         self._pending: list[tuple[Entry, asyncio.Future]] = []
         self._wakeup = asyncio.Event()
         self._task: asyncio.Task | None = None
+        # Highest offset the follower confirmed holding, and that entry's leader ts.
+        self.acked_offset = 0
+        self.acked_ts = 0.0
 
     async def send(self, entry: Entry) -> None:
         """Resolves once the follower holds entry.offset; raises on transport error."""
@@ -49,6 +52,9 @@ class FollowerLink:
                     if not future.done():
                         future.set_exception(exc)
                 continue
+            last = batch[-1][0]
+            if last.offset > self.acked_offset:
+                self.acked_offset, self.acked_ts = last.offset, last.ts
             for _, future in batch:
                 if not future.done():
                     future.set_result(None)
@@ -102,6 +108,14 @@ class Replicator:
         except TimeoutError:
             pass
         return False
+
+    def follower_acks(self) -> dict[str, dict]:
+        """{replica_id: {"offset", "ts"}} for alive followers this leader has pushed to."""
+        return {
+            f.replica_id: {"offset": link.acked_offset, "ts": link.acked_ts}
+            for f in self._membership.followers(self._self_id)
+            if (link := self._links.get(f.url)) is not None
+        }
 
     async def close(self) -> None:
         for task in self._tasks:

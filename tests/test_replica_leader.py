@@ -6,6 +6,7 @@ import pytest
 
 from kv.settings import Settings
 from kv.shard.app import LOG_FILE, create_shard_app
+from kv.shard.heartbeat import heartbeat_body
 from kv.shard.leader import recover
 from kv.shard.membership import ReplicaInfo
 
@@ -38,6 +39,8 @@ LOG_READ_LIMIT = 1000
 LAGGING_WRITES = 20
 WRITES_BEFORE_CRASH = 10
 LINES_KEPT_AFTER_CRASH = 7
+ACKED_WRITES = 5
+INCARNATION = "inc-1"
 
 
 def url(host, pk=PK):
@@ -187,6 +190,18 @@ async def test_lagging_follower_gets_range_on_gap(cluster):
     net.down.clear()
     assert (await put(net, pk="last")).status_code == CREATED
     await eventually(lambda: offsets(apps[F1_ID]) == LAGGING_WRITES + 1)
+
+
+async def test_follower_link_tracks_acked_offset_and_ts(cluster):
+    net, apps = cluster
+    leader = apps[LEADER_ID].state.replica
+    for i in range(ACKED_WRITES):
+        assert (await put(net, pk=f"k{i}", w=N)).status_code == CREATED
+    last_entry = leader.log.read_after(ACKED_WRITES - 1, 1)[0]
+    link = leader.replicator._links[f"http://{F1_HOST}"]
+    assert (link.acked_offset, link.acked_ts) == (ACKED_WRITES, last_entry.ts)
+    body = heartbeat_body(leader.settings, leader, INCARNATION)
+    assert body["follower_acks"][F1_ID] == {"offset": ACKED_WRITES, "ts": last_entry.ts}
 
 
 async def crash_leader(net, apps, tmp_path):

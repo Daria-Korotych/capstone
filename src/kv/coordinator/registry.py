@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Literal
 
-from kv.coordinator.models import ReplicaHeartbeat, ReplicaView, ShardView
+from kv.coordinator.models import FollowerAck, ReplicaHeartbeat, ReplicaView, ShardView
 from kv.ring import HashRing
 
 
@@ -19,6 +19,7 @@ class ReplicaRecord:
     last_ts: float
     last_seen: float
     restarts: int = 0
+    follower_acks: dict[str, FollowerAck] | None = None
 
 
 class ReplicaRegistry:
@@ -56,6 +57,7 @@ class ReplicaRegistry:
                     hb.last_offset,
                     hb.last_ts,
                     now,
+                    follower_acks=hb.follower_acks,
                 )
                 self._ring.add(hb.shard_id)
             else:
@@ -67,6 +69,7 @@ class ReplicaRegistry:
                 rec.last_offset = hb.last_offset
                 rec.last_ts = hb.last_ts
                 rec.last_seen = now
+                rec.follower_acks = hb.follower_acks
             return is_new, self._view(hb.shard_id, now)
 
     def shard_for_key(self, key: str) -> str:
@@ -77,32 +80,35 @@ class ReplicaRegistry:
     def leader(self, shard_id: str) -> ReplicaRecord | None:
         now = self._clock()
         with self._lock:
-            for rec in self._shards.get(shard_id, {}).values():
-                if rec.role == "leader" and self._alive(rec, now):
-                    return rec
-            return None
+            return self._leader(shard_id, now)
 
     def read_set(self, shard_id: str, r: int) -> list[ReplicaRecord]:
-        """Up to r alive, non-lagging replicas, rotating the start point per call."""
+        """Up to r alive replicas: non-lagging ones round-robin, topped up least-lagging first.
+
+        With R + W > N freshness comes from quorum intersection, so lag alone never
+        shrinks the set below r; the lag filter only bounds staleness for small r.
+        """
         now = self._clock()
         with self._lock:
-            ref = self._reference(shard_id, now)
-            eligible = sorted(
-                (
-                    rec
-                    for rec in self._shards.get(shard_id, {}).values()
-                    if self._alive(rec, now)
-                    and ref is not None
-                    and ref.last_offset - rec.last_offset <= self._max_lag
-                ),
+            alive = sorted(
+                (rec for rec in self._shards.get(shard_id, {}).values() if self._alive(rec, now)),
                 key=lambda rec: rec.replica_id,
+            )
+            lags = {rec.replica_id: self._lag(rec, shard_id, now)[0] for rec in alive}
+            eligible = [rec for rec in alive if lags[rec.replica_id] <= self._max_lag]
+            lagging = sorted(
+                (rec for rec in alive if lags[rec.replica_id] > self._max_lag),
+                key=lambda rec: (lags[rec.replica_id], rec.replica_id),
             )
             start = self._read_counters.get(shard_id, 0)
             self._read_counters[shard_id] = start + 1
-            if not eligible:
-                return []
-            start %= len(eligible)
-            return [eligible[(start + i) % len(eligible)] for i in range(min(r, len(eligible)))]
+            chosen = []
+            if eligible:
+                start %= len(eligible)
+                chosen = [
+                    eligible[(start + i) % len(eligible)] for i in range(min(r, len(eligible)))
+                ]
+            return chosen + lagging[: r - len(chosen)]
 
     def views(self) -> list[ShardView]:
         now = self._clock()
@@ -118,18 +124,46 @@ class ReplicaRegistry:
     def _alive(self, rec: ReplicaRecord, now: float) -> bool:
         return now - rec.last_seen <= self._dead_after_s
 
+    def _leader(self, shard_id: str, now: float) -> ReplicaRecord | None:
+        return next(
+            (
+                rec
+                for rec in self._shards.get(shard_id, {}).values()
+                if rec.role == "leader" and self._alive(rec, now)
+            ),
+            None,
+        )
+
     def _reference(self, shard_id: str, now: float) -> ReplicaRecord | None:
+        """Fallback reference when the leader is dead or sent no acks: max alive offset."""
         alive = [r for r in self._shards.get(shard_id, {}).values() if self._alive(r, now)]
         return max(alive, key=lambda r: r.last_offset, default=None)
 
+    def _lag(self, rec: ReplicaRecord, shard_id: str, now: float) -> tuple[int, float]:
+        """(lag_records, lag_seconds) against the leader's own snapshot of follower acks.
+
+        Each heartbeat is taken at a different instant, so comparing them reports healthy
+        replicas as lagging under load; the leader's acks share one instant with its offset.
+        """
+        if rec.role == "leader":
+            return 0, 0.0
+        leader = self._leader(shard_id, now)
+        acked_offset, acked_ts = rec.last_offset, rec.last_ts
+        if leader is not None and leader.follower_acks is not None:
+            ref = leader
+            ack = leader.follower_acks.get(rec.replica_id)
+            if ack is not None and ack.offset > acked_offset:
+                acked_offset, acked_ts = ack.offset, ack.ts
+        else:
+            ref = self._reference(shard_id, now)
+        if ref is None or ref.last_offset <= acked_offset:
+            return 0, 0.0
+        return ref.last_offset - acked_offset, max(0.0, ref.last_ts - acked_ts)
+
     def _view(self, shard_id: str, now: float) -> ShardView:
-        ref = self._reference(shard_id, now)
         views = []
         for rec in sorted(self._shards.get(shard_id, {}).values(), key=lambda r: r.replica_id):
-            lag_records = lag_seconds = 0
-            if ref is not None and ref.last_offset > rec.last_offset:
-                lag_records = ref.last_offset - rec.last_offset
-                lag_seconds = max(0.0, ref.last_ts - rec.last_ts)
+            lag_records, lag_seconds = self._lag(rec, shard_id, now)
             views.append(
                 ReplicaView(
                     replica_id=rec.replica_id,
@@ -138,7 +172,7 @@ class ReplicaRegistry:
                     alive=self._alive(rec, now),
                     last_offset=rec.last_offset,
                     lag_records=lag_records,
-                    lag_seconds=float(lag_seconds),
+                    lag_seconds=lag_seconds,
                 )
             )
         return ShardView(shard_id=shard_id, replicas=views)

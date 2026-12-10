@@ -22,6 +22,13 @@ class TableDef(BaseModel):
 ReplicaRole = Literal["leader", "follower"]
 
 
+class FollowerAck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    offset: int = Field(ge=0)
+    ts: float
+
+
 class ReplicaHeartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -32,6 +39,8 @@ class ReplicaHeartbeat(BaseModel):
     incarnation: str
     last_offset: int = Field(ge=0)
     last_ts: float
+    # Leader only: highest offset each follower acknowledged, by replica_id.
+    follower_acks: dict[str, FollowerAck] | None = None
 
 
 class ReplicaView(BaseModel):

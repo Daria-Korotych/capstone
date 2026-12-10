@@ -365,6 +365,22 @@ components:
         last_ts:
           type: number
           description: Leader wall-clock timestamp of the replica's last applied entry; used only for lag_seconds.
+        follower_acks:
+          type: object
+          description: Leader only. Highest offset each follower acknowledged, by replica_id; lag is measured from this one snapshot.
+          additionalProperties:
+            $ref: '#/components/schemas/FollowerAck'
+    FollowerAck:
+      type: object
+      required: [offset, ts]
+      additionalProperties: false
+      properties:
+        offset:
+          type: integer
+          minimum: 0
+        ts:
+          type: number
+          description: Leader wall-clock timestamp of the acknowledged entry.
     ReplicaView:
       type: object
       required: [replica_id, url, role, alive, last_offset, lag_records, lag_seconds]
