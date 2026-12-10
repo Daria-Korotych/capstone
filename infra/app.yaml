@@ -92,6 +92,13 @@ Resources:
             PULL_ATTEMPTS=10
             PULL_DELAY_S=15
             IMAGE=${ImageRepo}:${ImageTag}
+            # Conntrack exhaustion under connection churn (see benchmark.md): raise the table and shorten TIME_WAIT before any container runs.
+            cat > /etc/sysctl.d/90-kv.conf <<EOF
+            net.netfilter.nf_conntrack_max = 131072
+            net.netfilter.nf_conntrack_tcp_timeout_time_wait = 30
+            EOF
+            modprobe nf_conntrack
+            sysctl --system
             dnf install -y docker
             systemctl enable --now docker
             for i in $(seq "$PULL_ATTEMPTS"); do
@@ -168,6 +175,13 @@ Resources:
             docker run -d --restart=always --name kv --env-file /etc/kv.env -v kvdata:/data -p 8081:8081 $IMAGE
             EOF
             chmod +x /usr/local/bin/kv-run
+            # Conntrack exhaustion under connection churn (see benchmark.md): raise the table and shorten TIME_WAIT before any container runs.
+            cat > /etc/sysctl.d/90-kv.conf <<EOF
+            net.netfilter.nf_conntrack_max = 131072
+            net.netfilter.nf_conntrack_tcp_timeout_time_wait = 30
+            EOF
+            modprobe nf_conntrack
+            sysctl --system
             dnf install -y docker
             systemctl enable --now docker
             for i in $(seq "$PULL_ATTEMPTS"); do
