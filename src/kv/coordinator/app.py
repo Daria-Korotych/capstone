@@ -13,6 +13,7 @@ from kv.coordinator.errors import ApiError
 from kv.coordinator.models import ReplicaHeartbeat, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
+from kv.http import internal_client
 from kv.ring import HashRing
 from kv.settings import Settings
 
@@ -43,8 +44,7 @@ def create_coordinator_app(
     weak = False
     if settings.mode == "sharded":
         if client is None:
-            timeout = httpx.Timeout(settings.read_timeout_s, connect=settings.connect_timeout_s)
-            client = own_client = httpx.AsyncClient(timeout=timeout)
+            client = own_client = internal_client(settings)
         backend = ReplicatedBackend(registry, client, settings.w, settings.r)
         weak = settings.r + settings.w <= settings.n
         if weak:
@@ -63,6 +63,7 @@ def create_coordinator_app(
 
     app = FastAPI(lifespan=lifespan)
     app.state.registry = registry
+    app.state.http_client = client
     app.state.backend = backend
 
     if weak:

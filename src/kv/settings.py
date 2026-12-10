@@ -23,6 +23,7 @@ DEFAULT_REPLICATE_TIMEOUT_S = 1.0
 DEFAULT_MAX_LAG = 100
 DEFAULT_CONNECT_TIMEOUT_S = 0.5
 DEFAULT_READ_TIMEOUT_S = 2.0
+DEFAULT_HTTP_POOL_SIZE = 128
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class Settings:
     max_lag: int = DEFAULT_MAX_LAG
     log_fsync: bool = False
     catchup: bool = True
+    http_pool_size: int = DEFAULT_HTTP_POOL_SIZE
 
 
 def _choice(
@@ -92,8 +94,11 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         max_lag=opt("MAX_LAG", int, DEFAULT_MAX_LAG),
         log_fsync=opt("LOG_FSYNC", lambda v: _bool(v, "LOG_FSYNC"), False),
         catchup=opt("CATCHUP", lambda v: _bool(v, "CATCHUP"), True),
+        http_pool_size=opt("HTTP_POOL_SIZE", int, DEFAULT_HTTP_POOL_SIZE),
     )
     for name in ("w", "r"):
         if not 1 <= getattr(settings, name) <= settings.n:
             raise ValueError(f"{ENV_PREFIX}{name.upper()} must be within 1..N ({settings.n})")
+    if settings.http_pool_size < 1:
+        raise ValueError(f"{ENV_PREFIX}HTTP_POOL_SIZE must be >= 1")
     return settings

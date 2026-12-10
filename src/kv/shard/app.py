@@ -8,6 +8,7 @@ from fastapi import Body, FastAPI, Query, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from kv.http import internal_client
 from kv.settings import Settings
 from kv.shard.follower import follower_tick
 from kv.shard.heartbeat import heartbeat_loop
@@ -68,8 +69,8 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             finally:
                 await replica.replicator.close()
             return
-        timeout = httpx.Timeout(settings.read_timeout_s, connect=settings.connect_timeout_s)
-        async with httpx.AsyncClient(timeout=timeout) as own_client:
+        async with internal_client(settings) as own_client:
+            app.state.http_client = own_client
             replica.replicator = Replicator(
                 own_client, replica.log, membership, settings.replica_id
             )
