@@ -34,6 +34,10 @@ class LogGapError(Exception):
         self.last_offset = last_offset
 
 
+class LogCorruptError(ValueError):
+    pass
+
+
 class ReplicationLog:
     """Append-only JSONL log; `_pos[i]` is the byte position of offset i+1."""
 
@@ -60,12 +64,15 @@ class ReplicationLog:
             return entries
         data = self._path.read_bytes()
         pos = 0
-        for line in data.splitlines(keepends=True):
+        lines = data.splitlines(keepends=True)
+        for i, line in enumerate(lines):
             try:
                 if not line.endswith(b"\n"):
                     raise ValueError("torn line")
                 entry = Entry.from_json(json.loads(line))
-            except ValueError:
+            except (ValueError, KeyError, TypeError) as exc:
+                if i < len(lines) - 1:
+                    raise LogCorruptError(f"{self._path}: corrupt entry at byte {pos}") from exc
                 break
             self._pos.append(pos)
             entries.append(entry)

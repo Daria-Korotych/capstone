@@ -1,6 +1,6 @@
 import pytest
 
-from kv.shard.log import Entry, LogGapError, ReplicationLog
+from kv.shard.log import Entry, LogCorruptError, LogGapError, ReplicationLog
 
 BASE_TS = 1000.0
 SPECIAL_PK = "a/b?c#d %25 ключ"
@@ -73,3 +73,41 @@ def test_version_and_json():
     assert e.version == 7
     assert e.to_json()["version"] == 7
     assert Entry.from_json(e.to_json()) == e
+
+
+MULTIBYTE_PK = "ключ😀"
+GARBAGE_LINE = b"not json\n"
+WRONG_SHAPE_LINE = b'{"offset": 3}\n'
+
+
+def test_multibyte_read_after_and_reload(tmp_path):
+    log = new_log(tmp_path)
+    log.append([make(i, MULTIBYTE_PK) for i in range(1, 6)])
+    got = log.read_after(2)
+    assert [e.offset for e in got] == [3, 4, 5]
+    assert all(e.pk == MULTIBYTE_PK for e in got)
+    log = new_log(tmp_path)
+    log.append([make(6, MULTIBYTE_PK)])
+    assert [e.offset for e in log.read_after(4)] == [5, 6]
+
+
+def test_mid_log_garbage_raises_and_file_unchanged(tmp_path):
+    path = tmp_path / "log.jsonl"
+    new_log(tmp_path).append([make(1)])
+    good_size = path.stat().st_size
+    with open(path, "ab") as f:
+        f.write(GARBAGE_LINE + WRONG_SHAPE_LINE)
+    before = path.read_bytes()
+    with pytest.raises(LogCorruptError, match=str(good_size)):
+        new_log(tmp_path)
+    assert path.read_bytes() == before
+
+
+def test_wrong_shape_last_line_is_dropped(tmp_path):
+    log = new_log(tmp_path)
+    log.append([make(1)])
+    with open(tmp_path / "log.jsonl", "ab") as f:
+        f.write(WRONG_SHAPE_LINE)
+    log = new_log(tmp_path)
+    assert log.last_offset == 1
+    assert WRONG_SHAPE_LINE not in (tmp_path / "log.jsonl").read_bytes()
