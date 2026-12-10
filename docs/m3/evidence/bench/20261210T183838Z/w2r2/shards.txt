@@ -1,0 +1,12 @@
+http://10.20.0.57:8081
+{"status":"ok","role":"shard","replica_role":"leader","shard_id":"shard-1","replica_id":"r1","items":49898,"last_offset":49900,"reads":12,"ready":true}
+http://10.20.0.43:8081
+{"status":"ok","role":"shard","replica_role":"follower","shard_id":"shard-1","replica_id":"r2","items":49898,"last_offset":49900,"reads":8,"ready":true}
+http://10.20.1.67:8081
+{"status":"ok","role":"shard","replica_role":"follower","shard_id":"shard-1","replica_id":"r3","items":49898,"last_offset":49900,"reads":4,"ready":true}
+http://10.20.0.202:8081
+{"status":"ok","role":"shard","replica_role":"leader","shard_id":"shard-2","replica_id":"r1","items":50103,"last_offset":50105,"reads":2,"ready":true}
+http://10.20.0.247:8081
+{"status":"ok","role":"shard","replica_role":"follower","shard_id":"shard-2","replica_id":"r2","items":50103,"last_offset":50105,"reads":2,"ready":true}
+http://10.20.1.35:8081
+{"status":"ok","role":"shard","replica_role":"follower","shard_id":"shard-2","replica_id":"r3","items":50103,"last_offset":50105,"reads":2,"ready":true}
