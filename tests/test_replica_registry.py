@@ -110,8 +110,9 @@ def test_url_and_role_update_on_heartbeat(registry):
     registry.heartbeat(hb("a", "follower"))
     registry.heartbeat(hb("a", "leader", url="http://new:8000"))
     leader = registry.leader(SHARD)
-    assert leader.url == "http://new:8000/"
+    assert leader.url == "http://new:8000"
     assert leader.replica_id == "a"
+    assert registry.views()[0].replicas[0].url == "http://new:8000"
 
 
 def test_lag_records_and_seconds(registry):

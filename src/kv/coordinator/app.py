@@ -1,5 +1,6 @@
+import logging
+import re
 from contextlib import asynccontextmanager
-from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Request, Response
@@ -9,46 +10,68 @@ from fastapi.responses import JSONResponse
 from kv.coordinator.backends import Backend, LocalBackend
 from kv.coordinator.catalog import Catalog, TableConflict
 from kv.coordinator.errors import ApiError
-from kv.coordinator.models import ShardDef, TableDef
-from kv.coordinator.registry import ShardRegistry
-from kv.coordinator.sharded import ShardedBackend
+from kv.coordinator.models import ReplicaHeartbeat, ShardView, TableDef
+from kv.coordinator.registry import ReplicaRegistry
+from kv.coordinator.replicated import ReplicatedBackend
 from kv.ring import HashRing
 from kv.settings import Settings
 
+log = logging.getLogger(__name__)
+
 ITEM_PATH = "/tables/{table}/items/{pk:path}"
-ALLOWED_URL_SCHEMES = {"http", "https"}
+ITEM_PATH_RE = re.compile(r"^/tables/[^/]+/items/")
+QUORUM_HEADER = "X-Kv-Quorum"
+WEAK_QUORUM = "weak"
 STATUS_CREATED = 201
 STATUS_OK = 200
 
 
 def create_coordinator_app(
     settings: Settings,
-    backend: Backend | None = None,
-    registry: ShardRegistry | None = None,
+    registry: ReplicaRegistry | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> FastAPI:
+    """`client` reaches the replicas; when omitted, sharded mode opens and closes its own."""
     catalog = Catalog(settings.catalog_path)
     if registry is None:
-        registry = ShardRegistry(HashRing(settings.vnodes))
-    shard_client: httpx.AsyncClient | None = None
-    if backend is None:
-        if settings.mode == "sharded":
-            timeout = httpx.Timeout(
-                settings.read_timeout_s,
-                connect=settings.connect_timeout_s,
+        registry = ReplicaRegistry(
+            HashRing(settings.vnodes), settings.dead_after_s, settings.max_lag
+        )
+    own_client = None
+    backend: Backend = LocalBackend()
+    weak = False
+    if settings.mode == "sharded":
+        if client is None:
+            timeout = httpx.Timeout(settings.read_timeout_s, connect=settings.connect_timeout_s)
+            client = own_client = httpx.AsyncClient(timeout=timeout)
+        backend = ReplicatedBackend(registry, client, settings.w, settings.r)
+        weak = settings.r + settings.w <= settings.n
+        if weak:
+            log.warning(
+                "R + W <= N (%d + %d <= %d): reads may be stale",
+                settings.r,
+                settings.w,
+                settings.n,
             )
-            shard_client = httpx.AsyncClient(timeout=timeout)
-            backend = ShardedBackend(registry, shard_client)
-        else:
-            backend = LocalBackend()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         yield
-        if shard_client is not None:
-            await shard_client.aclose()
+        if own_client is not None:
+            await own_client.aclose()
 
     app = FastAPI(lifespan=lifespan)
     app.state.registry = registry
+    app.state.backend = backend
+
+    if weak:
+
+        @app.middleware("http")
+        async def mark_weak_quorum(request: Request, call_next):
+            response = await call_next(request)
+            if ITEM_PATH_RE.match(request.url.path):
+                response.headers[QUORUM_HEADER] = WEAK_QUORUM
+            return response
 
     @app.exception_handler(ApiError)
     async def api_error(_: Request, exc: ApiError):
@@ -130,22 +153,14 @@ def create_coordinator_app(
         await backend.delete(table, pk, sort_key_of(table_of(table), pk, sk))
 
     @app.post("/shards")
-    def register_shard(shard: ShardDef, response: Response) -> ShardDef:
-        if not shard.id:
-            raise bad_request("id must not be empty")
-        try:
-            parsed = urlparse(shard.url)
-        except ValueError:
-            parsed = None
-        if parsed is None or parsed.scheme not in ALLOWED_URL_SCHEMES or not parsed.hostname:
-            raise bad_request("url must be an absolute http(s) URL")
-        outcome = registry.register(shard.id, shard.url)
-        response.status_code = STATUS_CREATED if outcome == "created" else STATUS_OK
-        return shard
+    def heartbeat(hb: ReplicaHeartbeat, response: Response) -> ShardView:
+        is_new, view = registry.heartbeat(hb)
+        response.status_code = STATUS_CREATED if is_new else STATUS_OK
+        return view
 
     @app.get("/shards")
-    def list_shards() -> list[ShardDef]:
-        return [ShardDef(id=i, url=u) for i, u in registry.list()]
+    def list_shards() -> list[ShardView]:
+        return registry.views()
 
     @app.delete("/shards/{id}", status_code=204)
     def delete_shard(id: str):  # noqa: A002 - name fixed by the contract path
@@ -153,6 +168,13 @@ def create_coordinator_app(
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "mode": settings.mode, "shards": len(registry.list())}
+        return {
+            "status": "ok",
+            "mode": settings.mode,
+            "shards": len(registry.views()),
+            "n": settings.n,
+            "w": settings.w,
+            "r": settings.r,
+        }
 
     return app

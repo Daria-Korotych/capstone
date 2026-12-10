@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import AnyUrl, BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 TABLE_NAME_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 
@@ -19,11 +19,6 @@ class TableDef(BaseModel):
         return self
 
 
-class ShardDef(BaseModel):
-    id: str
-    url: str
-
-
 ReplicaRole = Literal["leader", "follower"]
 
 
@@ -32,7 +27,7 @@ class ReplicaHeartbeat(BaseModel):
 
     shard_id: str = Field(min_length=1)
     replica_id: str = Field(min_length=1)
-    url: AnyUrl
+    url: HttpUrl
     role: ReplicaRole
     incarnation: str
     last_offset: int = Field(ge=0)

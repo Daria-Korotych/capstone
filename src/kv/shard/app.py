@@ -103,6 +103,7 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
     app = FastAPI(lifespan=lifespan)
     app.state.replica = replica
     app.state.membership = membership
+    app.state.incarnation = incarnation
 
     # An empty ?sk= is the same as no sk.
     @app.get(ITEM_PATH)
