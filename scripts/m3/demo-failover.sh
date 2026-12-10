@@ -18,6 +18,7 @@ victim=shard-1-r3
 victim_url=http://localhost:8093
 leader_url=http://localhost:8091
 max_key_probes=40
+settle_reads=6
 ready_timeout_s=40
 repair_timeout_s=10
 reads_at_weak_quorum=3
@@ -48,12 +49,26 @@ set_quorum() { # <W> <R>
 }
 replica_item() { curl -s "$victim_url/internal/items/$table/$key"; }
 leader_has() { curl -sf "$leader_url/internal/items/$table/$1" >/dev/null; }
+replica_has_key() { curl -sf "$victim_url/internal/items/$table/$key"; }
 replica_ready() { [ "$(curl -sf "$victim_url/health" | jq -r .ready)" = true ]; }
 cluster_ready() {
   curl -sf "$base/shards" | jq -e 'length == 2 and all(.[]; (.replicas | length) == 3 and all(.replicas[]; .alive))'
 }
 # --- end adapters ---
 
+# On any failure leave the cluster as the smoke test expects it: r3 catching up, quorum 2/2.
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "restoring $victim (catch-up on) and quorum 2/2" >&2
+    start_replica "$victim" true || true
+    set_quorum 2 2 || true
+  fi
+}
+trap cleanup EXIT
+
+entry_version() { curl -s "$1/internal/items/$table/$key" | jq -r '.version // "none"'; }
+show_versions() { echo "entry version: leader $(entry_version "$leader_url"), $victim $(entry_version "$victim_url")"; }
 get_value() { curl -s "$base/tables/$table/items/$key" | jq -r '.v // "none"'; }
 
 step "0. cluster at W=2 R=2"
@@ -63,12 +78,15 @@ json -X POST "$base/tables" -H 'content-type: application/json' -d "$(jq -cn --a
 # The demo replica set is shard-1's: probe for a key that hashes to it.
 for i in $(seq "$max_key_probes"); do
   candidate="k$i"
-  curl -sf -X PUT "$base/tables/$table/items/$candidate" -H 'content-type: application/json' -d "$v1" >/dev/null
+  wait_for "PUT $candidate" curl -sf -X PUT "$base/tables/$table/items/$candidate" -H 'content-type: application/json' -d "$v1"
   if leader_has "$candidate"; then key=$candidate; break; fi
 done
 [ -n "$key" ] || fail "no key landed on shard-1 in $max_key_probes probes"
 json -X PUT "$base/tables/$table/items/$key" -H 'content-type: application/json' -d "$v1"
+# W=2 acks before the third replica necessarily has v1; the demo needs it there before the stop.
+wait_for "$victim to hold v1" replica_has_key
 echo "key $key lives on shard-1; GET: $(get_value)"
+show_versions
 
 step "1. stop $victim"
 stop_replica "$victim"
@@ -79,7 +97,8 @@ json -X PUT "$base/tables/$table/items/$key" -H 'content-type: application/json'
 step "3. start $victim with catch-up disabled"
 start_replica "$victim" false
 wait_for "$victim ready" replica_ready
-echo "$victim holds: $(replica_item)"
+echo "$victim holds: $(replica_item | jq -c '{item, version}')"
+show_versions
 
 step "4. set quorum W=2 R=1 (R+W<=N: weak, stale reads allowed)"
 set_quorum 2 1
@@ -108,8 +127,14 @@ until [ "$(replica_item | jq -r '.version // empty')" = "$(leader_version)" ]; d
   get_value >/dev/null
   sleep 1
 done
-echo "version 2 on $victim (entry: $(replica_item | jq -c '{item, version}'))"
+echo "second write (v2) on $victim: entry version $(entry_version "$victim_url") == leader's $(entry_version "$leader_url")"
 
 step "restore catch-up on $victim"
 start_replica "$victim" true
+# Until the coordinator's view of the restarted replica settles, reads can answer 503; leave a calm cluster behind.
+stable_reads() {
+  for _ in $(seq "$settle_reads"); do [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/tables/$table/items/$key")" = 200 ] || return 1; done
+}
+wait_for "$victim ready" replica_ready
+wait_for "reads to settle" stable_reads
 echo "DEMO OK"
