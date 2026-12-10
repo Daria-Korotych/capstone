@@ -1,0 +1,10 @@
+  10077 INFO:     10.20.0.43:P - "PUT /tables/usertable/items/userN HTTP/1.1" 503 Service Unavailable
+   6726 INFO:     10.20.0.43:P - "GET /tables/usertable/items/userN HTTP/1.1" 503 Service Unavailable
+   6013 PUT /tables/{table}/items/{pk:path} -> 503 {'error': 'leader_unavailable', 'shard': 'shard-1'} cause=ConnectTimeout
+   4064 PUT /tables/{table}/items/{pk:path} -> 503 {'error': 'leader_unavailable', 'shard': 'shard-2'} cause=ConnectTimeout
+   3970 GET /tables/{table}/items/{pk:path} -> 503 {'error': 'read_quorum_not_reached', 'shard': 'shard-1'} cause=r1: ConnectTimeout
+   2756 GET /tables/{table}/items/{pk:path} -> 503 {'error': 'read_quorum_not_reached', 'shard': 'shard-2'} cause=r1: ConnectTimeout
+      1 INFO:     Waiting for application startup.
+      1 INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)
+      1 INFO:     Started server process [1]
+      1 INFO:     Application startup complete.
