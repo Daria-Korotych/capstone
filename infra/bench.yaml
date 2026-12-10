@@ -11,6 +11,9 @@ Parameters:
     AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/([1-9]|[12]\d|3[0-2])$'
   Owner:
     Type: String
+  Milestone:
+    Type: String
+    Default: m2
 
 Resources:
   BenchSg:
@@ -23,7 +26,7 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-bench-sg }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m2 }
+        - { Key: Milestone, Value: !Ref Milestone }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -64,7 +67,7 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-bench }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m2 }
+        - { Key: Milestone, Value: !Ref Milestone }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs YCSB (workloads m2-a and m2-c) from a short-lived EC2 client against a deployed kv-app.
 # The kv-bench stack is always deleted on exit.
+# Optional env (defaults reproduce M2): WORKLOADS, THREAD_COUNTS (space-separated), EVIDENCE_DIR, MILESTONE,
+# SKIP_LOAD=1 (data already loaded; quorum changes do not touch replicas).
 set -euo pipefail
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$DIR/env.sh"
@@ -16,12 +18,14 @@ SSH_READY_TIMEOUT_S=300
 SSH_POLL_INTERVAL_S=10
 LOAD_WORKLOAD=m2-a
 LOAD_THREADS=8
-WORKLOADS=(m2-a m2-c)
-THREAD_COUNTS=(1 8 32)
+read -r -a WORKLOADS <<<"${WORKLOADS:-m2-a m2-c}"
+read -r -a THREAD_COUNTS <<<"${THREAD_COUNTS:-1 8 32}"
+MILESTONE=${MILESTONE:-m2}
+SKIP_LOAD=${SKIP_LOAD:-0}
 COORDINATOR_PORT=8080
 RUN_TIMEOUT_S=1800                  # upper bound for one remote YCSB run
 VNODES=200                          # DEFAULT_VNODES in src/kv/settings.py
-EVIDENCE_DIR="$DIR/../docs/m2/evidence/bench/$(date -u +%Y%m%dT%H%M%SZ)"
+EVIDENCE_DIR=${EVIDENCE_DIR:-"$DIR/../docs/m2/evidence/bench/$(date -u +%Y%m%dT%H%M%SZ)"}
 
 "$DIR/check-session.sh" >/dev/null
 
@@ -69,8 +73,8 @@ fi
 
 aws cloudformation deploy --region "$AWS_REGION" --stack-name "$BENCH_STACK" \
   --template-file "$DIR/../infra/bench.yaml" \
-  --parameter-overrides OperatorCidr="$OPERATOR_CIDR" Owner="$OWNER" \
-  --tags Project=capstone-kv Milestone=m2 Owner="$OWNER" Environment=dev \
+  --parameter-overrides OperatorCidr="$OPERATOR_CIDR" Owner="$OWNER" Milestone="$MILESTONE" \
+  --tags Project=capstone-kv Milestone="$MILESTONE" Owner="$OWNER" Environment=dev \
   --no-fail-on-empty-changeset
 
 bench_output() {
@@ -108,10 +112,14 @@ mkdir -p "$EVIDENCE_DIR"
 KV_URL="http://$COORDINATOR_PRIVATE_IP:$COORDINATOR_PORT"
 ycsb() { bench_ssh timeout "$RUN_TIMEOUT_S" docker run --rm "$IMAGE" "$@" -p "kv.url=$KV_URL"; }
 
-echo "load $LOAD_WORKLOAD" >&2
-ycsb -load -P "/workloads/$LOAD_WORKLOAD" -threads "$LOAD_THREADS" > "$EVIDENCE_DIR/load-$LOAD_WORKLOAD.txt"
+if [ "$SKIP_LOAD" = 1 ]; then
+  echo "skipping load: data already in place" >&2
+else
+  echo "load $LOAD_WORKLOAD" >&2
+  ycsb -load -P "/workloads/$LOAD_WORKLOAD" -threads "$LOAD_THREADS" > "$EVIDENCE_DIR/load-$LOAD_WORKLOAD.txt"
+fi
 
-# Per-shard item counts right after the load, read from the coordinator host (shards are private).
+# Per-node item counts right after the load, read from the coordinator host (shards are private).
 {
   coordinator_ssh "curl -s http://localhost:$COORDINATOR_PORT/shards | grep -o 'http://[^\"]*' | while read -r url; do echo \"\$url\"; curl -s \"\$url/health\"; echo; done"
 } > "$EVIDENCE_DIR/shards.txt"
@@ -127,12 +135,13 @@ workload_prop() { grep "^$2=" "$DIR/../bench/workloads/$1" | cut -d= -f2; }
   echo "coordinator_instance_type: $(instance_type kv-dev-coordinator)"
   echo "shard_instance_types: $(instance_type 'kv-dev-shard-*' | tr '\t' ' ')"
   echo "bench_instance_type: $(instance_type kv-dev-bench)"
-  echo "shard_count: $(grep -c '^http' "$EVIDENCE_DIR/shards.txt")"
+  echo "shard_nodes: $(grep -c '^http' "$EVIDENCE_DIR/shards.txt")"
   echo "vnodes: $VNODES"
   for workload in "${WORKLOADS[@]}"; do
     echo "$workload: recordcount=$(workload_prop "$workload" recordcount) operationcount=$(workload_prop "$workload" operationcount)"
   done
   echo "threads: ${THREAD_COUNTS[*]}"
+  echo "coordinator_health: $(coordinator_ssh "curl -s http://localhost:$COORDINATOR_PORT/health")"
 } > "$EVIDENCE_DIR/conditions.txt"
 
 for workload in "${WORKLOADS[@]}"; do
