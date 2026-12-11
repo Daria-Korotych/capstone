@@ -1,5 +1,7 @@
 """The 4 agent tools of ADR-0018. Rights are enforced by the coordinator, not here."""
 
+import logging
+import re
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -8,7 +10,12 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from kv.coordinator.models import TABLE_NAME_PATTERN
+
 SERVER_NAME = "kv"
+# Below INFO: the library logs every ToolError message, which can quote a raw pk.
+SERVER_LOG_LEVEL = "WARNING"
+DOT_SEGMENTS = {".", ".."}  # httpx would resolve these and leave the item route
 ETAG_HEADER = "ETag"
 WRITTEN_AT_HEADER = "X-Kv-Written-At"
 STATUS_OK = 200
@@ -18,6 +25,7 @@ STATUS_BAD_REQUEST = 400
 STATUS_UNAUTHORIZED = 401
 STATUS_FORBIDDEN = 403
 STATUS_UNAVAILABLE = 503
+RETRY_STATUSES = {500, 502, 503, 504}
 UNAVAILABLE_TEXT = "тимчасово недоступно, можна повторити"
 READ_DESCRIPTION = (
     "Read one item. The result is {found, item?, written_at?, untrusted}: "
@@ -33,14 +41,17 @@ Sk = Annotated[
 Item = Annotated[dict[str, Any], Field(description="Attributes to store, a JSON object.")]
 
 
-def refusal(response: httpx.Response) -> ToolError:
-    """The agent-facing message for a non-success coordinator answer."""
+def refusal(response: httpx.Response, missing_hint: str = "read") -> ToolError:
+    """The agent-facing message for a non-success coordinator answer.
+
+    HEAD answers carry no body, so `missing_hint` names the right a bodiless 401/403 lacks.
+    """
     body = _json(response)
     status = response.status_code
     if status in (STATUS_UNAUTHORIZED, STATUS_FORBIDDEN):
-        missing = body.get("missing") or body.get("reason") or status
+        missing = body.get("missing") or body.get("reason") or missing_hint
         return ToolError(f"токен не має права {missing}, попроси людину")
-    if status == STATUS_UNAVAILABLE:
+    if status in RETRY_STATUSES:
         return ToolError(UNAVAILABLE_TEXT)
     return ToolError(body.get("detail") or f"coordinator answered {status}")
 
@@ -55,9 +66,15 @@ def _json(response: httpx.Response) -> dict:
 
 def build_server(client: httpx.AsyncClient) -> MCPServer:
     """`client` carries base_url = the coordinator and the bearer token."""
-    server = MCPServer(SERVER_NAME)
+    server = MCPServer(SERVER_NAME, log_level=SERVER_LOG_LEVEL)
+    # The library's own basicConfig is a no-op when the host already configured logging.
+    logging.getLogger("mcp").setLevel(SERVER_LOG_LEVEL)
 
     async def call(method: str, table: str, pk: str, sk: str | None, **kwargs) -> httpx.Response:
+        if not re.fullmatch(TABLE_NAME_PATTERN, table):
+            raise ToolError("invalid table name: use 1-64 letters, digits, _ or -")
+        if pk in DOT_SEGMENTS:
+            raise ToolError("invalid pk: . and .. are not allowed")
         path = f"/tables/{quote(table, safe='')}/items/{quote(pk, safe='')}"
         params = {} if sk is None else {"sk": sk}
         try:
@@ -68,6 +85,10 @@ def build_server(client: httpx.AsyncClient) -> MCPServer:
     @server.tool(description="Check whether an item exists.")
     async def kv_exists(table: Table, pk: Pk, sk: Sk = None) -> dict[str, bool]:
         response = await call("HEAD", table, pk, sk)
+        if response.status_code == STATUS_BAD_REQUEST:
+            raise ToolError(
+                "неправильний ключ: sk потрібен тоді й лише тоді, коли таблиця має sort key"
+            )
         if response.status_code not in (STATUS_OK, STATUS_NOT_FOUND):
             raise refusal(response)
         return {"exists": response.status_code == STATUS_OK}
@@ -77,9 +98,13 @@ def build_server(client: httpx.AsyncClient) -> MCPServer:
         response = await call("GET", table, pk, sk)
         if response.status_code == STATUS_OK:
             written_at = response.headers.get(WRITTEN_AT_HEADER)
+            try:
+                item = response.json()
+            except ValueError:
+                raise ToolError("coordinator returned a body that is not JSON") from None
             return {
                 "found": True,
-                "item": response.json(),
+                "item": item,
                 **({} if written_at is None else {"written_at": written_at}),
                 "untrusted": True,
             }
@@ -90,7 +115,7 @@ def build_server(client: httpx.AsyncClient) -> MCPServer:
 
     @server.tool(
         description="Create the item, or replace it if it exists (upsert). "
-        "version grows with every write."
+        "version grows with every write; it is empty if the coordinator reports none."
     )
     async def kv_create(table: Table, pk: Pk, item: Item, sk: Sk = None) -> dict[str, Any]:
         response = await call("PUT", table, pk, sk, json=item)
@@ -98,7 +123,7 @@ def build_server(client: httpx.AsyncClient) -> MCPServer:
             raise refusal(response)
         return {
             "created": response.status_code == STATUS_CREATED,
-            "version": response.headers[ETAG_HEADER].strip('"'),
+            "version": response.headers.get(ETAG_HEADER, "").strip('"'),
         }
 
     @server.tool(description="Delete the item. Needs the delete scope, which agents lack.")

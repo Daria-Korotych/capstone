@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 
@@ -17,7 +18,11 @@ def main() -> None:
     client = httpx.AsyncClient(
         base_url=url, headers={"Authorization": f"Bearer {token}"}, timeout=REQUEST_TIMEOUT_S
     )
-    build_server(client).run()
+    try:
+        build_server(client).run()
+    finally:
+        asyncio.run(client.aclose())
 
 
-main()
+if __name__ == "__main__":
+    main()

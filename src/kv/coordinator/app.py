@@ -202,6 +202,7 @@ def create_coordinator_app(
         if found is None:
             raise ApiError(404, "not_found")
         item, hlc = found
+        set_etag(response, hlc)
         if hlc is not None:
             written_at = datetime.fromtimestamp(physical_ms(hlc) / MS_PER_S, UTC)
             response.headers[WRITTEN_AT_HEADER] = written_at.isoformat(timespec="milliseconds")

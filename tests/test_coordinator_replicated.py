@@ -61,6 +61,7 @@ ETAG = "ETag"
 WRITTEN_AT = "X-Kv-Written-At"
 MS_PER_S = 1000
 WRITTEN_AT_TOLERANCE_S = 60
+WRITTEN_AT_ROUNDING_S = 1
 
 
 class FakeClock:
@@ -199,9 +200,12 @@ async def test_versions_exposed_as_headers(cluster):
     version = int(updated.headers[ETAG].strip('"'))
     assert version > int(created.headers[ETAG].strip('"'))
     read = await cluster.get(item_url())
+    assert int(read.headers[ETAG].strip('"')) == version
     written_at = datetime.fromisoformat(read.headers[WRITTEN_AT])
     assert written_at.utcoffset() == timedelta(0)
-    assert written_at.timestamp() == pytest.approx(physical_ms(version) / MS_PER_S, abs=1)
+    assert written_at.timestamp() == pytest.approx(
+        physical_ms(version) / MS_PER_S, abs=WRITTEN_AT_ROUNDING_S
+    )
     assert abs(written_at.timestamp() - time.time()) < WRITTEN_AT_TOLERANCE_S
     deleted = await cluster.delete(item_url())
     assert int(deleted.headers[ETAG].strip('"')) > version

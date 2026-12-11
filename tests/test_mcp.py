@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 
 import httpx
@@ -34,10 +35,22 @@ UNAVAILABLE_TEXT = "тимчасово недоступно, можна повт
 CREATED, OK = 201, 200
 BAD_SK = "x"
 SORT_KEY_NOTE = "sk"
+UNKNOWN_TABLE = "nope"
+PARTITION_KEY = "id"
+LEADER_SUFFIX, FOLLOWER_SUFFIXES = "r1", ("r2", "r3")
+LEADER_ROLE, FOLLOWER_ROLE = "leader", "follower"
+DELETE_SCOPE = "delete"
+TABLE_MISSING = "table"
+UNAVAILABLE = 503
+LEADER_UNAVAILABLE = "leader_unavailable"
+SECRET_PK = "secret-pk-value"
+DOT_PKS = (".", "..")
+BAD_TABLE_NAMES = ("a/b", "..", "", "x" * 65)
+NOT_JSON_BODY = "<html>"
 
 
 def table_def(name: str) -> dict:
-    return {"name": name, "partition_key": "id"}
+    return {"name": name, "partition_key": PARTITION_KEY}
 
 
 @pytest.fixture
@@ -46,14 +59,14 @@ async def stack(tmp_path, public_key_b64, make_token):
     apps: dict = {}
     internal = asgi_router(apps)
     replicas = []
-    for suffix in ("r1", "r2", "r3"):
+    for suffix in (LEADER_SUFFIX, *FOLLOWER_SUFFIXES):
         rid = f"{SHARD_ID}-{suffix}"
         host = f"{rid}:{REPLICA_PORT}"
         settings = Settings(
             role="shard",
             shard_id=SHARD_ID,
             replica_id=rid,
-            replica_role="leader" if suffix == "r1" else "follower",
+            replica_role=LEADER_ROLE if suffix == LEADER_SUFFIX else FOLLOWER_ROLE,
             advertise_url=f"http://{host}",
             data_dir=tmp_path / rid,
             n=N,
@@ -180,13 +193,13 @@ async def test_operator_can_delete(operator):
 
 async def test_agent_delete_is_explained(agent):
     text = error_text(await call(agent, "kv_delete", table=AGENT_TABLE, pk=PK))
-    assert "delete" in text
+    assert DELETE_SCOPE in text
     assert ASK_HUMAN in text
 
 
 async def test_other_table_forbidden(agent):
     text = error_text(await call(agent, "kv_create", table=OTHER_TABLE, pk=PK, item=ITEM))
-    assert "table" in text
+    assert TABLE_MISSING in text
     assert ASK_HUMAN in text
 
 
@@ -196,20 +209,65 @@ async def test_coordinator_400_detail_is_passed_on(agent):
 
 
 async def test_unknown_table_is_an_error_not_a_miss(operator):
-    assert error_text(await call(operator, "kv_read", table="nope", pk=PK))
+    assert error_text(await call(operator, "kv_read", table=UNKNOWN_TABLE, pk=PK))
 
 
 async def test_503_and_transport_failure_say_retry():
     def unavailable(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(503, json={"error": "leader_unavailable"})
+        return httpx.Response(UNAVAILABLE, json={"error": LEADER_UNAVAILABLE})
 
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
 
     for handler in (unavailable, refuse):
-        http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=COORD_URL)
-        text = error_text(
-            await call(build_server(http), "kv_create", table=AGENT_TABLE, pk=PK, item=ITEM)
-        )
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url=COORD_URL
+        ) as http:
+            text = error_text(
+                await call(build_server(http), "kv_create", table=AGENT_TABLE, pk=PK, item=ITEM)
+            )
         assert UNAVAILABLE_TEXT in text
-        await http.aclose()
+
+
+async def test_retryable_5xx_say_retry():
+    for status in (500, 502, 503, 504):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _, status=status: httpx.Response(status)),
+            base_url=COORD_URL,
+        ) as http:
+            text = error_text(await call(build_server(http), "kv_read", table=AGENT_TABLE, pk=PK))
+        assert UNAVAILABLE_TEXT in text
+
+
+async def test_exists_errors_have_fixed_hints(agent):
+    forbidden = error_text(await call(agent, "kv_exists", table=OTHER_TABLE, pk=PK))
+    assert ASK_HUMAN in forbidden
+    bad = error_text(await call(agent, "kv_exists", table=AGENT_TABLE, pk=PK, sk=BAD_SK))
+    assert SORT_KEY_NOTE in bad
+
+
+async def test_malformed_coordinator_answers_are_tool_errors():
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=NOT_JSON_BODY)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=COORD_URL) as http:
+        server = build_server(http)
+        assert error_text(await call(server, "kv_read", table=AGENT_TABLE, pk=PK))
+        created = await call(server, "kv_create", table=AGENT_TABLE, pk=PK, item=ITEM)
+    assert created.structured_content["version"] == ""
+
+
+async def test_dot_segment_pk_and_bad_table_never_reach_the_coordinator(operator):
+    for pk in DOT_PKS:
+        assert error_text(await call(operator, "kv_read", table=AGENT_TABLE, pk=pk))
+    for table in BAD_TABLE_NAMES:
+        assert error_text(await call(operator, "kv_read", table=table, pk=PK))
+
+
+async def test_pk_from_coordinator_detail_is_not_logged(agent, caplog):
+    caplog.set_level(logging.DEBUG)
+    result = await call(
+        agent, "kv_create", table=AGENT_TABLE, pk=SECRET_PK, item={PARTITION_KEY: "other"}
+    )
+    assert SECRET_PK in error_text(result)  # the agent sees it; logs must not
+    assert SECRET_PK not in caplog.text
