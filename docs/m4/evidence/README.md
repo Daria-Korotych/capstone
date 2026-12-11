@@ -8,6 +8,7 @@ Raw captured output; files are not edited after capture. Notes that correct them
 | [alerts/compose-20261211T125643Z.txt](alerts/compose-20261211T125643Z.txt) | `scripts/m4/demo-alerts.sh compose`: same three alerts on a laptop | compose, 2026-12-11 |
 | [trace/20261211T143325Z.txt](trace/20261211T143325Z.txt) | `scripts/m4/trace.sh aws-demo-1`: one PUT across coordinator, leader and 2 followers | AWS, 2026-12-11 |
 | [pool/20261211T143752Z/](pool/20261211T143752Z/) | `scripts/m4/pool-bench.sh`: pool 20 / 40 / 128 at t8 and t32 ([ADR-0016](../../adr/0016-observability-stack.md)) | AWS, 2026-12-11 |
+| [mcp-demo.md](mcp-demo.md) | MCP in Claude Code: create/read ok, delete 403, other table 403, prompt injection read as data | compose, 2026-12-11 |
 | [grafana/](grafana/) | Grafana screenshots, see below | AWS, 2026-12-11 |
 
 ## Corrections
@@ -31,6 +32,3 @@ Raw captured output; files are not edited after capture. Notes that correct them
 - Panel 6 shows one ~50k line, not a defect: the 6 `kv_replica_items` series overlap because the replicas hold equal key counts at this scale.
 - Panel 1, shard-2 dips for one sample around 14:57 UTC: unexplained, not investigated.
 
-## Pending
-
-- `mcp-demo.md`: MCP transcript in Claude Code (spec R8 demo, 4 steps): operator and controller.

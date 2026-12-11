@@ -6,7 +6,7 @@
 - [x] 3. Метрики, `/metrics`, `/sd/targets`
 - [x] 4. Fallback читання
 - [x] 5. JWT: ключі, issue-token, middleware, scope, 401/403, YCSB binding, CI
-- [ ] 6. MCP-сервер з 4 tools (демо в Claude Code і `docs/m4/evidence/mcp-demo.md` — чекає оператора)
+- [x] 6. MCP-сервер з 4 tools (демо в Claude Code: `docs/m4/evidence/mcp-demo.md`)
 - [x] 7. `monitoring/` (Prometheus, Grafana, дашборд, алерти), compose, локальне демо алертів
 - [x] 8. Стек `kv-monitoring`, CI-образ, деплой, `trace.sh` (сесія)
 - [x] 9. Демо алертів в AWS і розмір пулу R9a (сесія)

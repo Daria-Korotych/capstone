@@ -119,7 +119,7 @@ export KV_MCP_TOKEN=$(scripts/m4/issue-token.sh agent "read write" "agent_*" 360
 - SLO: p99 ≤ 150 ms, ≥ 99.5 % success, lag ≤ 5 s: [ADR-0015](docs/adr/0015-slo.md). Failure detection ≤ ~41 s, measured 36 s on AWS: [evidence](docs/m4/evidence/).
 - JSON logs with a trace ID from coordinator to leader to followers; no values, raw keys or tokens in logs: [architecture](docs/m4/architecture.md).
 - Versions are HLC, conflicts resolve by LWW on `(hlc, replica_id)`: [ADR-0017](docs/adr/0017-hlc-and-lww.md).
-- `/tables/*` needs an Ed25519 JWT with scopes; MCP server with 4 tools, agent token without `delete`: [ADR-0018](docs/adr/0018-agent-boundaries-mcp.md). MCP demo transcript (`docs/m4/evidence/mcp-demo.md`) is pending.
+- `/tables/*` needs an Ed25519 JWT with scopes; MCP server with 4 tools, agent token without `delete`: [ADR-0018](docs/adr/0018-agent-boundaries-mcp.md). MCP demo in Claude Code, all 4 spec steps: [docs/m4/evidence/mcp-demo.md](docs/m4/evidence/mcp-demo.md).
 - Reads fall back to the next replica on a transport error; internal HTTP pool 40 instead of 128, measured: [ADR-0016](docs/adr/0016-observability-stack.md#розмір-пулу-зєднань-r9a).
 - AI critique and the three M3 items still open: [docs/m4/ai-critique.md](docs/m4/ai-critique.md). OpenSpec change: [openspec/changes/m4-observability-mcp](openspec/changes/m4-observability-mcp).
 
