@@ -1,0 +1,6 @@
+== conntrack
+33645
+3480
+Total: 169
+TCP:   37 (estab 1, closed 31, orphaned 0, timewait 4)
+

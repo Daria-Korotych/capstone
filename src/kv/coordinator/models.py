@@ -1,4 +1,6 @@
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 TABLE_NAME_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 
@@ -17,6 +19,40 @@ class TableDef(BaseModel):
         return self
 
 
-class ShardDef(BaseModel):
-    id: str
+ReplicaRole = Literal["leader", "follower"]
+
+
+class FollowerAck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    offset: int = Field(ge=0)
+    ts: float
+
+
+class ReplicaHeartbeat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    shard_id: str = Field(min_length=1)
+    replica_id: str = Field(min_length=1)
+    url: HttpUrl
+    role: ReplicaRole
+    incarnation: str
+    last_offset: int = Field(ge=0)
+    last_ts: float
+    # Leader only: highest offset each follower acknowledged, by replica_id.
+    follower_acks: dict[str, FollowerAck] | None = None
+
+
+class ReplicaView(BaseModel):
+    replica_id: str
     url: str
+    role: ReplicaRole
+    alive: bool
+    last_offset: int = Field(ge=0)
+    lag_records: int = Field(ge=0)
+    lag_seconds: float = Field(ge=0)
+
+
+class ShardView(BaseModel):
+    shard_id: str
+    replicas: list[ReplicaView]

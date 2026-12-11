@@ -1,66 +1,187 @@
 import asyncio
+import uuid
 from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 
 import httpx
-from fastapi import FastAPI, Response
+from fastapi import Body, FastAPI, Query, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
+from kv.http import internal_client
 from kv.settings import Settings
-from kv.shard.register import registration_loop
-from kv.storage import InMemoryStore
+from kv.shard.follower import follower_tick
+from kv.shard.heartbeat import heartbeat_loop
+from kv.shard.leader import Replicator, recover
+from kv.shard.log import Entry, LogGapError, ReplicationLog
+from kv.shard.membership import Membership
+from kv.shard.replica import QuorumNotReached, Replica
+from kv.storage import VersionedStore
 
 ITEM_PATH = "/internal/items/{table}/{pk:path}"
+LOG_FILE = "log.jsonl"
+DEFAULT_LOG_LIMIT = 1000
+BAD_REQUEST = 400
+OK = 200
+CREATED = 201
+NO_CONTENT = 204
+CONFLICT = 409
+UNAVAILABLE = 503
 
 
-def create_shard_app(settings: Settings) -> FastAPI:
+class EntryBody(BaseModel):
+    offset: int
+    op: Literal["put", "delete"]
+    table: str
+    pk: str
+    sk: str | None = None
+    item: dict | None = None
+    ts: float
+
+    def to_entry(self) -> Entry:
+        return Entry(self.offset, self.op, self.table, self.pk, self.sk, self.item, self.ts)
+
+
+class ReplicateBody(BaseModel):
+    entries: list[EntryBody]
+
+
+def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None) -> FastAPI:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    replica = Replica(
+        settings,
+        ReplicationLog(settings.data_dir / LOG_FILE, settings.log_fsync),
+        VersionedStore(),
+    )
+    replica.load()
+    membership = Membership()
+    incarnation = uuid.uuid4().hex
+
+    if client is not None:
+        replica.replicator = Replicator(client, replica.log, membership, settings.replica_id)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if not (settings.coordinator_url and settings.shard_id and settings.advertise_url):
-            yield
-            return
-        timeout = httpx.Timeout(settings.read_timeout_s, connect=settings.connect_timeout_s)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            task = asyncio.create_task(registration_loop(client, settings))
+        # An injected client means a test drives the app; no background loops.
+        if client is not None:
             try:
                 yield
             finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                await replica.replicator.close()
+            return
+        async with internal_client(settings) as own_client:
+            replica.replicator = Replicator(
+                own_client, replica.log, membership, settings.replica_id
+            )
+
+            async def follower_on_tick() -> None:
+                await follower_tick(own_client, settings, replica, membership)
+
+            async def leader_on_tick() -> None:
+                if not replica.ready:
+                    await recover(own_client, replica, membership, settings.n)
+
+            on_tick = leader_on_tick if settings.replica_role == "leader" else follower_on_tick
+            heartbeat = None
+            if (
+                settings.coordinator_url
+                and settings.shard_id
+                and settings.replica_id
+                and settings.advertise_url
+            ):
+                heartbeat = asyncio.create_task(
+                    heartbeat_loop(own_client, settings, replica, membership, incarnation, on_tick)
+                )
+            try:
+                yield
+            finally:
+                if heartbeat is not None:
+                    heartbeat.cancel()
+                    await asyncio.gather(heartbeat, return_exceptions=True)
+                await replica.replicator.close()
 
     app = FastAPI(lifespan=lifespan)
-    store = InMemoryStore()
-
-    def not_found() -> JSONResponse:
-        return JSONResponse({"error": "not_found"}, status_code=404)
+    app.state.replica = replica
+    app.state.membership = membership
+    app.state.incarnation = incarnation
 
     # An empty ?sk= is the same as no sk.
-    @app.put(ITEM_PATH)
-    def put_item(table: str, pk: str, item: dict, response: Response, sk: str | None = None):
-        is_new = store.put(table, pk, sk or None, item)
-        response.status_code = 201 if is_new else 200
-        return item
-
     @app.get(ITEM_PATH)
-    def get_item(table: str, pk: str, sk: str | None = None):
-        item = store.get(table, pk, sk or None)
-        return item if item is not None else not_found()
+    async def get_item(table: str, pk: str, sk: str | None = None):
+        replica.reads += 1
+        entry = replica.store.get(table, pk, sk or None)
+        if entry is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return entry.to_json()
 
-    @app.head(ITEM_PATH)
-    def head_item(table: str, pk: str, sk: str | None = None):
-        return Response(status_code=200 if store.exists(table, pk, sk or None) else 404)
+    async def write(op, table: str, pk: str, sk: str | None, item: dict | None, w: int):
+        """Returns (entry, is_new) or the error response to send instead."""
+        if settings.replica_role != "leader":
+            return JSONResponse({"error": "not_leader"}, status_code=CONFLICT)
+        if not replica.ready:
+            return JSONResponse({"error": "leader_recovering"}, status_code=UNAVAILABLE)
+        try:
+            return await replica.write(op, table, pk, sk or None, item, w)
+        except QuorumNotReached as exc:
+            body = {"error": "write_quorum_not_reached", "version": exc.entry.version}
+            return JSONResponse(body, status_code=UNAVAILABLE)
 
-    @app.delete(ITEM_PATH, status_code=204)
-    def delete_item(table: str, pk: str, sk: str | None = None):
-        store.delete(table, pk, sk or None)
+    def etag(entry: Entry) -> dict:
+        return {"ETag": f'"{entry.version}"'}
+
+    @app.put(ITEM_PATH)
+    async def put_item(
+        table: str,
+        pk: str,
+        w: Annotated[int, Query(ge=1)],
+        item: Annotated[dict, Body()],
+        sk: str | None = None,
+    ):
+        result = await write("put", table, pk, sk, item, w)
+        if isinstance(result, Response):
+            return result
+        entry, is_new = result
+        return JSONResponse(item, status_code=CREATED if is_new else OK, headers=etag(entry))
+
+    @app.delete(ITEM_PATH)
+    async def delete_item(
+        table: str, pk: str, w: Annotated[int, Query(ge=1)], sk: str | None = None
+    ):
+        result = await write("delete", table, pk, sk, None, w)
+        if isinstance(result, Response):
+            return result
+        return Response(status_code=NO_CONTENT, headers=etag(result[0]))
+
+    @app.post("/internal/replicate")
+    async def replicate(body: ReplicateBody):
+        try:
+            last = replica.apply_entries([e.to_entry() for e in body.entries])
+        except LogGapError as gap:
+            return JSONResponse({"error": "gap", "last_offset": gap.last_offset}, status_code=409)
+        return {"last_offset": last}
+
+    @app.post("/internal/repair")
+    async def repair(body: EntryBody):
+        return {"applied": replica.repair(body.to_entry())}
+
+    @app.get("/internal/log")
+    async def read_log(after: int = 0, limit: int = DEFAULT_LOG_LIMIT):
+        if limit < 1:
+            return JSONResponse({"error": "bad_limit"}, status_code=BAD_REQUEST)
+        return {"entries": [e.to_json() for e in replica.log.read_after(after, limit)]}
 
     @app.get("/health")
-    def health():
+    async def health():
         return {
             "status": "ok",
             "role": "shard",
-            "id": settings.shard_id,
-            "items": len(store),
+            "replica_role": settings.replica_role,
+            "shard_id": settings.shard_id,
+            "replica_id": settings.replica_id,
+            "items": replica.store.live_count(),
+            "last_offset": replica.log.last_offset,
+            "reads": replica.reads,
+            "ready": replica.ready,
         }
 
     return app

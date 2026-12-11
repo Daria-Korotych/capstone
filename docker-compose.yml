@@ -1,9 +1,10 @@
-x-shard: &shard
+x-replica: &replica
   build: .
-  environment: &shard-env
+  environment: &replica-env
     KV_ROLE: shard
     KV_PORT: "8081"
     KV_COORDINATOR_URL: http://coordinator:8080
+    KV_CATCHUP: "true"
   depends_on:
     - coordinator
 
@@ -13,24 +14,98 @@ services:
     environment:
       KV_ROLE: coordinator
       KV_MODE: sharded
+      KV_N: "3"
+      KV_W: ${KV_W:-2}
+      KV_R: ${KV_R:-2}
     ports:
       - "8080:8080"
     volumes:
       - catalog:/data
 
-  shard-1:
-    <<: *shard
+  shard-1-r1:
+    <<: *replica
     environment:
-      <<: *shard-env
+      <<: *replica-env
       KV_SHARD_ID: shard-1
-      KV_ADVERTISE_URL: http://shard-1:8081
+      KV_REPLICA_ID: r1
+      KV_REPLICA_ROLE: leader
+      KV_ADVERTISE_URL: http://shard-1-r1:8081
+    ports:
+      - "8091:8081"
+    volumes:
+      - shard-1-r1-data:/data
 
-  shard-2:
-    <<: *shard
+  shard-1-r2:
+    <<: *replica
     environment:
-      <<: *shard-env
+      <<: *replica-env
+      KV_SHARD_ID: shard-1
+      KV_REPLICA_ID: r2
+      KV_REPLICA_ROLE: follower
+      KV_ADVERTISE_URL: http://shard-1-r2:8081
+    ports:
+      - "8092:8081"
+    volumes:
+      - shard-1-r2-data:/data
+
+  shard-1-r3:
+    <<: *replica
+    environment:
+      <<: *replica-env
+      KV_SHARD_ID: shard-1
+      KV_REPLICA_ID: r3
+      KV_REPLICA_ROLE: follower
+      KV_ADVERTISE_URL: http://shard-1-r3:8081
+      KV_CATCHUP: ${KV_R3_CATCHUP:-true}
+    ports:
+      - "8093:8081"
+    volumes:
+      - shard-1-r3-data:/data
+
+  shard-2-r1:
+    <<: *replica
+    environment:
+      <<: *replica-env
       KV_SHARD_ID: shard-2
-      KV_ADVERTISE_URL: http://shard-2:8081
+      KV_REPLICA_ID: r1
+      KV_REPLICA_ROLE: leader
+      KV_ADVERTISE_URL: http://shard-2-r1:8081
+    ports:
+      - "8094:8081"
+    volumes:
+      - shard-2-r1-data:/data
+
+  shard-2-r2:
+    <<: *replica
+    environment:
+      <<: *replica-env
+      KV_SHARD_ID: shard-2
+      KV_REPLICA_ID: r2
+      KV_REPLICA_ROLE: follower
+      KV_ADVERTISE_URL: http://shard-2-r2:8081
+    ports:
+      - "8095:8081"
+    volumes:
+      - shard-2-r2-data:/data
+
+  shard-2-r3:
+    <<: *replica
+    environment:
+      <<: *replica-env
+      KV_SHARD_ID: shard-2
+      KV_REPLICA_ID: r3
+      KV_REPLICA_ROLE: follower
+      KV_ADVERTISE_URL: http://shard-2-r3:8081
+    ports:
+      - "8096:8081"
+    volumes:
+      - shard-2-r3-data:/data
 
 volumes:
   catalog:
+  shard-1-r1-data:
+  shard-1-r2-data:
+  shard-1-r3-data:
+  shard-2-r1-data:
+  shard-2-r2-data:
+  shard-2-r3-data:

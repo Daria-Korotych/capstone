@@ -1,0 +1,10 @@
+time_utc: 2026-12-10T23:57:40Z
+kv_app_image_tag: 2c1a146c88005c616c6195a7e01964e1a21136a3
+coordinator_instance_type: t3.micro
+shard_instance_types: t3.micro t3.micro t3.micro t3.micro t3.micro t3.micro
+bench_instance_type: t3.small
+shard_nodes: 6
+vnodes: 200
+m2-c: recordcount=100000 operationcount=200000
+threads: 1 32
+coordinator_health: {"status":"ok","mode":"sharded","shards":2,"n":3,"w":2,"r":2}

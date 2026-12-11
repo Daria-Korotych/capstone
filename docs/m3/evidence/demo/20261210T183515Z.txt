@@ -1,0 +1,30 @@
+
+== 0. cluster at W=2 R=2
+{"name":"demo_1796927715","partition_key":"id"} [HTTP 201]
+{"v":"v1","id":"k1"} [HTTP 200]
+key k1 lives on shard-1; GET: v1
+entry version: leader 2, shard-1-r3 2
+
+== 1. stop shard-1-r3
+
+== 2. PUT v2 while shard-1-r3 is down (W=2 still met)
+{"v":"v2","id":"k1"} [HTTP 200]
+
+== 3. start shard-1-r3 with catch-up disabled
+shard-1-r3 holds: {"item":{"v":"v1","id":"k1"},"version":2}
+entry version: leader 3, shard-1-r3 2
+
+== 4. set quorum W=2 R=1 (R+W<=N: weak, stale reads allowed)
+read 1 at R=1: v2
+read 2 at R=1: v2
+read 3 at R=1: v1
+stale reads: 1 of 3
+
+== 5. set quorum W=2 R=2
+read at R=2: v2
+
+== 6. read repair: shard-1-r3 must hold the second write
+second write (v2) on shard-1-r3: entry version 3 == leader's 3
+
+== restore catch-up on shard-1-r3
+DEMO OK

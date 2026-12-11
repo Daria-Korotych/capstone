@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from kv.coordinator.app import create_coordinator_app
-from kv.settings import Settings
+from kv.settings import DEFAULT_N, DEFAULT_R, DEFAULT_W, Settings
 
 SINGLE_MODE = "single"
 USERS = {"name": "users", "partition_key": "user_id"}
@@ -121,7 +121,14 @@ def test_unknown_table_404(client):
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok", "mode": SINGLE_MODE, "shards": 0}
+    assert client.get("/health").json() == {
+        "status": "ok",
+        "mode": SINGLE_MODE,
+        "shards": 0,
+        "n": DEFAULT_N,
+        "w": DEFAULT_W,
+        "r": DEFAULT_R,
+    }
 
 
 def test_empty_pk_400(client):

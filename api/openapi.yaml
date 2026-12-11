@@ -3,9 +3,9 @@ info:
   title: kv-store coordinator API
   version: 0.1.0
   description: >-
-    Coordinator API of a light DynamoDB-like key-value store (milestone 2).
+    Coordinator API of a light DynamoDB-like key-value store (milestones 2 and 3).
     Tables have a partition key and an optional sort key. Key values are strings.
-    Out of scope: replication, retries, rebalancing, authentication, scans by sort key range.
+    Each shard is a replica set of 3 replicas (leader + followers) with configurable quorum W/R set by coordinator env only. Out of scope: automatic failover, retries, rebalancing, authentication, scans by sort key range.
 servers:
   - url: http://localhost:8080
     description: Coordinator
@@ -97,8 +97,14 @@ paths:
       responses:
         '201':
           description: New item stored
+          headers:
+            X-Kv-Quorum:
+              $ref: '#/components/headers/XKvQuorum'
         '200':
           description: Existing item replaced
+          headers:
+            X-Kv-Quorum:
+              $ref: '#/components/headers/XKvQuorum'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -106,7 +112,7 @@ paths:
         '502':
           $ref: '#/components/responses/BadGateway'
         '503':
-          $ref: '#/components/responses/Unavailable'
+          $ref: '#/components/responses/WriteUnavailable'
     get:
       tags: [items]
       operationId: getItem
@@ -114,6 +120,9 @@ paths:
       responses:
         '200':
           description: The item
+          headers:
+            X-Kv-Quorum:
+              $ref: '#/components/headers/XKvQuorum'
           content:
             application/json:
               schema:
@@ -125,7 +134,7 @@ paths:
         '502':
           $ref: '#/components/responses/BadGateway'
         '503':
-          $ref: '#/components/responses/Unavailable'
+          $ref: '#/components/responses/ReadUnavailable'
     head:
       tags: [items]
       operationId: itemExists
@@ -133,6 +142,9 @@ paths:
       responses:
         '200':
           description: Item exists
+          headers:
+            X-Kv-Quorum:
+              $ref: '#/components/headers/XKvQuorum'
         '400':
           description: sk does not match the table definition
         '404':
@@ -140,14 +152,17 @@ paths:
         '502':
           description: A shard is unreachable
         '503':
-          description: No shard available
+          description: No shard available, or read quorum not reached (read_quorum_not_reached)
     delete:
       tags: [items]
       operationId: deleteItem
       summary: Delete an item (DELETE, idempotent)
       responses:
         '204':
-          description: Item deleted or it did not exist
+          description: Item deleted (tombstone written) or it did not exist
+          headers:
+            X-Kv-Quorum:
+              $ref: '#/components/headers/XKvQuorum'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -155,37 +170,40 @@ paths:
         '502':
           $ref: '#/components/responses/BadGateway'
         '503':
-          $ref: '#/components/responses/Unavailable'
+          $ref: '#/components/responses/WriteUnavailable'
   /shards:
     post:
       tags: [shards]
       operationId: registerShard
-      summary: Register a shard (also used as heartbeat)
+      summary: Register a replica (also used as heartbeat)
+      description: >-
+        Sent by every replica every 2 s. The response carries the current replica set of the shard,
+        so the leader learns its followers and a follower learns its leader.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Shard'
+              $ref: '#/components/schemas/ReplicaHeartbeat'
       responses:
         '201':
-          description: New shard registered
+          description: New replica registered
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Shard'
+                $ref: '#/components/schemas/ShardView'
         '200':
-          description: Same shard re-registered or its url updated
+          description: Known replica re-registered or its url updated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Shard'
+                $ref: '#/components/schemas/ShardView'
         '400':
           $ref: '#/components/responses/BadRequest'
     get:
       tags: [shards]
       operationId: listShards
-      summary: List registered shards
+      summary: List shards with their replicas and replication lag
       responses:
         '200':
           description: Registered shards
@@ -194,12 +212,12 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Shard'
+                  $ref: '#/components/schemas/ShardView'
   /shards/{id}:
     delete:
       tags: [shards]
       operationId: deleteShard
-      summary: Remove a shard from the ring
+      summary: Remove a shard (all its replicas) from the ring
       parameters:
         - name: id
           in: path
@@ -271,6 +289,28 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    WriteUnavailable:
+      description: >-
+        No shard available, or the write cannot be completed. error is one of
+        write_quorum_not_reached (outcome unknown, the write may still land; PUT is idempotent, retry is safe),
+        leader_unavailable (carries shard), leader_recovering (leader catching up after start).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ReadUnavailable:
+      description: No shard available, or fewer than R replicas answered (error read_quorum_not_reached).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  headers:
+    XKvQuorum:
+      description: >-
+        Present with value weak when R + W <= N, i.e. reads may be stale. Absent otherwise.
+      schema:
+        type: string
+        enum: [weak]
   schemas:
     TableName:
       type: string
@@ -296,20 +336,89 @@ components:
         Arbitrary attributes. In responses the table's key attributes are present as strings.
         In a PUT body they are optional and, if present, must equal the path values.
       additionalProperties: true
-    Shard:
+    ReplicaRole:
+      type: string
+      enum: [leader, follower]
+    ReplicaHeartbeat:
       type: object
-      required: [id, url]
+      required: [shard_id, replica_id, url, role, incarnation, last_offset, last_ts]
       additionalProperties: false
       properties:
-        id:
+        shard_id:
+          type: string
+          minLength: 1
+        replica_id:
           type: string
           minLength: 1
         url:
           type: string
           format: uri
+        role:
+          $ref: '#/components/schemas/ReplicaRole'
+        incarnation:
+          type: string
+          description: UUID of the replica process; a new value means the replica restarted.
+        last_offset:
+          type: integer
+          minimum: 0
+          description: Last log offset applied by the replica.
+        last_ts:
+          type: number
+          description: Leader wall-clock timestamp of the replica's last applied entry; used only for lag_seconds.
+        follower_acks:
+          type: object
+          description: Leader only. Highest offset each follower acknowledged, by replica_id; lag is measured from this one snapshot.
+          additionalProperties:
+            $ref: '#/components/schemas/FollowerAck'
+    FollowerAck:
+      type: object
+      required: [offset, ts]
+      additionalProperties: false
+      properties:
+        offset:
+          type: integer
+          minimum: 0
+        ts:
+          type: number
+          description: Leader wall-clock timestamp of the acknowledged entry.
+    ReplicaView:
+      type: object
+      required: [replica_id, url, role, alive, last_offset, lag_records, lag_seconds]
+      properties:
+        replica_id:
+          type: string
+        url:
+          type: string
+          format: uri
+        role:
+          $ref: '#/components/schemas/ReplicaRole'
+        alive:
+          type: boolean
+          description: False if no heartbeat for more than 6 s.
+        last_offset:
+          type: integer
+          minimum: 0
+        lag_records:
+          type: integer
+          minimum: 0
+          description: Leader last_offset minus the offset the leader last recorded for this replica in follower_acks (fallback if the leader is dead or sends no acks, max alive offset minus this replica last_offset).
+        lag_seconds:
+          type: number
+          minimum: 0
+          description: Seconds of lag derived from the same source as lag_records (leader follower_acks, fallback max alive offset); 0 when lag_records is 0.
+    ShardView:
+      type: object
+      required: [shard_id, replicas]
+      properties:
+        shard_id:
+          type: string
+        replicas:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplicaView'
     Health:
       type: object
-      required: [status, mode, shards]
+      required: [status, mode, shards, n, w, r]
       properties:
         status:
           type: string
@@ -321,6 +430,18 @@ components:
           type: integer
           minimum: 0
           description: Number of registered shards.
+        n:
+          type: integer
+          minimum: 1
+          description: Replicas per shard (KV_N).
+        w:
+          type: integer
+          minimum: 1
+          description: Write quorum (KV_W).
+        r:
+          type: integer
+          minimum: 1
+          description: Read quorum (KV_R).
     Error:
       type: object
       required: [error]
