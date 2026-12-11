@@ -52,17 +52,15 @@ step() { printf '\n== %s\n' "$*"; }
 fail() { echo "DEMO FAILED: $*" >&2; exit 1; }
 stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 mark() { printf '%s  %s\n' "$(stamp)" "$*"; }
+[ "$mode" != compose ] || [ -n "${KV_JWT_PUBLIC_KEY:-}" ] || fail "set KV_JWT_PUBLIC_KEY (the value the stack was started with)"
 token=$("$dir/issue-token.sh" bench "$bench_scopes" "$all_tables" "$token_ttl_s") || fail "cannot issue the bench token"
 
 # --- mode adapters: the only code that differs between compose and aws ---
 if [ "$mode" = compose ]; then
-  [ -n "${KV_JWT_PUBLIC_KEY:-}" ] || fail "set KV_JWT_PUBLIC_KEY (the value the stack was started with)"
   base=http://localhost:8080
   grafana=http://localhost:3000
-  stop_replica() { docker compose stop "$1" >/dev/null; }
-  start_replica() { # <service> <catchup true|false>
-    KV_R3_CATCHUP=$2 docker compose up -d --no-deps "$1" >/dev/null
-  }
+  kill_replica() { docker compose kill "$1" >/dev/null; }
+  start_replica() { docker compose start "$1" >/dev/null; }
   load_start() { # <threads>
     local network
     network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' \
@@ -101,13 +99,14 @@ else
   }
   base=$(stack_output kv-app CoordinatorUrl)
   grafana=$(stack_output kv-monitoring GrafanaUrl)
-  stop_replica() { ec2_ssh "kv-dev-$1" sudo docker stop kv >/dev/null; }
-  start_replica() { # <replica> <catchup true|false>
-    ec2_ssh "kv-dev-$1" "sudo sed -i 's/^KV_CATCHUP=.*/KV_CATCHUP=$2/' /etc/kv.env && sudo /usr/local/bin/kv-run" >/dev/null
-  }
+  kill_replica() { ec2_ssh "kv-dev-$1" sudo docker kill kv >/dev/null; }
+  start_replica() { ec2_ssh "kv-dev-$1" sudo /usr/local/bin/kv-run >/dev/null; }
   load_start() { # <threads>
+    # Job control gives the bench its own process group, so load_stop can take down its ssh and docker children too.
+    set -m
     THREAD_COUNTS=$1 WORKLOADS=$load_workload SKIP_LOAD=1 "$dir/../run-bench.sh" "$owner" >/dev/null 2>&1 &
     load_pid=$!
+    set +m
   }
   load_prepare() { :; }
   partition() { # <add|heal>
@@ -117,7 +116,7 @@ else
       Name=instance-state-name,Values=running --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)
     ec2_ssh "kv-dev-$lag_leader" "sudo iptables $flag DOCKER-USER -d $victim_ip -j DROP"
   }
-  load_stop() { [ -z "${load_pid:-}" ] || kill "$load_pid" 2>/dev/null || true; }
+  load_stop() { [ -z "${load_pid:-}" ] || kill -- "-$load_pid" 2>/dev/null || true; }
   coordinator_cpus() { :; }
   close_mode() { ec2_ssh_close; }
 fi
@@ -127,9 +126,8 @@ cleanup() {
   status=$?
   load_stop
   if [ "$status" -ne 0 ]; then
-    echo "restoring $down_victim and $lag_victim" >&2
-    start_replica "$down_victim" true || true
-    start_replica "$lag_victim" true || true
+    echo "restoring $down_victim" >&2
+    start_replica "$down_victim" || true
   fi
   partition heal 2>/dev/null || true
   [ -z "${DEMO_COORDINATOR_CPUS:-}" ] || coordinator_cpus 0 || true
@@ -190,14 +188,14 @@ for name in ReplicaDown ReplicationLagHigh HighP99; do
 done
 mark "grafana: $(curl -sf "$grafana$alerts_path" | jq -r '.data.alerts | length') alert instances"
 
-step "1. ReplicaDown: stop $down_victim"
-action "stop $down_victim"
-stop_replica "$down_victim"
+step "1. ReplicaDown: kill $down_victim"
+action "kill $down_victim"
+kill_replica "$down_victim"
 watch_firing ReplicaDown "$down_firing_timeout_s"
-echo "ReplicaDown: Firing $seconds_to_firing s after the stop (budget $down_budget_s s)"
+echo "ReplicaDown: Firing $seconds_to_firing s after the kill (budget $down_budget_s s)"
 [ "$seconds_to_firing" -le "$down_budget_s" ] || echo "NOTE: over the $down_budget_s s budget"
 mark "RECOVERY start $down_victim"
-start_replica "$down_victim" true
+start_replica "$down_victim"
 watch_resolved ReplicaDown "$down_resolved_timeout_s"
 wait_for "all replicas alive" "$ready_timeout_s" cluster_ready
 

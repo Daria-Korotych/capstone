@@ -1,0 +1,34 @@
+
+== 0. cluster ready, no alert firing
+2026-12-11T12:56:44Z  grafana: 3 alert instances
+
+== 1. ReplicaDown: kill shard-2-r3
+2026-12-11T12:56:44Z  ACTION kill shard-2-r3
+2026-12-11T12:57:04Z  ReplicaDown Pending
+2026-12-11T12:57:23Z  ReplicaDown Firing
+ReplicaDown: Firing 39 s after the kill (budget 36 s)
+NOTE: over the 36 s budget
+2026-12-11T12:57:23Z  RECOVERY start shard-2-r3
+2026-12-11T12:57:34Z  ReplicaDown Resolved (11 s after recovery)
+
+== 2. ReplicationLagHigh: cut shard-1-r1 -> shard-1-r3 under write load
+2026-12-11T12:57:34Z  load: create and fill the table (5000 records)
+[OVERALL], RunTime(ms), 6139
+[OVERALL], Throughput(ops/sec), 814.4648965629582
+2026-12-11T12:57:41Z  load: 8 threads, mixed reads and writes
+2026-12-11T12:57:46Z  ACTION drop shard-1-r1 -> shard-1-r3 traffic
+2026-12-11T12:58:06Z  ReplicationLagHigh Pending
+2026-12-11T12:59:06Z  ReplicationLagHigh Firing
+ReplicationLagHigh: Firing 80 s after the partition
+2026-12-11T12:59:06Z  RECOVERY heal the partition, stop load
+2026-12-11T12:59:27Z  ReplicationLagHigh Resolved (19 s after recovery)
+
+== 3. HighP99: 32 YCSB threads
+2026-12-11T12:59:27Z  coordinator capped at 0.5 cpus
+2026-12-11T12:59:27Z  ACTION start 32-thread load
+2026-12-11T12:59:40Z  HighP99 Pending
+2026-12-11T13:01:41Z  HighP99 Firing
+HighP99: Firing 134 s after the load started
+2026-12-11T13:01:41Z  RECOVERY stop load
+2026-12-11T13:02:40Z  HighP99 Resolved (59 s after recovery)
+DEMO OK
