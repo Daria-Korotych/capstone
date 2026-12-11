@@ -1,0 +1,5 @@
+{"status":"ok","mode":"sharded","shards":2,"n":3,"w":2,"r":2}
+      6 "alive":true
+kv-network CREATE_COMPLETE
+kv-app CREATE_COMPLETE
+kv-bench aws: [ERROR]: An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id kv-bench does not exist

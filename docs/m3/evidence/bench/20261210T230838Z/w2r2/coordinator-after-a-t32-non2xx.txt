@@ -1,0 +1,3 @@
+2026-12-10T23:08:19.839132802Z INFO:     OPERATOR_IP:7371 - "GET /tables/smoke_1796944097_63331/items/k1 HTTP/1.1" 404 Not Found
+2026-12-10T23:18:03.765425953Z INFO:     10.20.0.77:56576 - "GET /tables/usertable/items/user3840019593807720188 HTTP/1.1" 503 Service Unavailable
+2026-12-10T23:18:03.765379546Z GET /tables/{table}/items/{pk:path} -> 503 {'error': 'read_quorum_not_reached', 'shard': 'shard-1'} cause=r2: ReadError

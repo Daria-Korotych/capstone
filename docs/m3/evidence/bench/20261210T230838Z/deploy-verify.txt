@@ -1,0 +1,15 @@
+Successfully created/updated stack - kv-network
+Successfully created/updated stack - kv-app
+PASS stack complete
+PASS 7 running instances
+PASS shard sg has no 0.0.0.0/0 ingress
+PASS shard-1-r1 8081 times out from outside
+PASS shard-1-r2 8081 times out from outside
+PASS shard-1-r3 8081 times out from outside
+PASS shard-2-r1 8081 times out from outside
+PASS shard-2-r2 8081 times out from outside
+PASS shard-2-r3 8081 times out from outside
+PASS coordinator /health (<=90s)
+PASS /shards lists 2 shards x 3 alive replicas (<=60s)
+PASS smoke
+EXIT=0

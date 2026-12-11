@@ -1,0 +1,39 @@
+# post-deploy 2026-12-10T23:08:44Z
+coordinator log lines:      133, non-2xx/WARNING/ERROR lines:        1
+ 119 " 200
+   8 " 201
+   1 " 204
+   1 " 404
+kv-dev-coordinator table_full=0 conntrack_count=51 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-1-r1 table_full=0 conntrack_count=104 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-2-r1 table_full=0 conntrack_count=36 conntrack_max=131072 time_wait_timeout=30
+# after-a-t32 2026-12-10T23:38:21Z
+coordinator log lines:   306588, non-2xx/WARNING/ERROR lines:        3
+206571 " 200
+100009 " 201
+   1 " 204
+   1 " 404
+   1 " 503
+kv-dev-coordinator table_full=0 conntrack_count=213 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-1-r1 table_full=0 conntrack_count=67 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-2-r1 table_full=0 conntrack_count=54 conntrack_max=131072 time_wait_timeout=30
+# after-call-a 2026-12-10T23:54:12Z
+coordinator log lines:   508091, non-2xx/WARNING/ERROR lines:        3
+408074 " 200
+100009 " 201
+   1 " 204
+   1 " 404
+   1 " 503
+kv-dev-coordinator table_full=0 conntrack_count=66 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-1-r1 table_full=0 conntrack_count=39 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-2-r1 table_full=0 conntrack_count=42 conntrack_max=131072 time_wait_timeout=30
+# after-call-c 2026-12-11T00:47:52Z
+coordinator log lines:   917429, non-2xx/WARNING/ERROR lines:        5
+817410 " 200
+100009 " 201
+   1 " 204
+   1 " 404
+   2 " 503
+kv-dev-coordinator table_full=0 conntrack_count=32 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-1-r1 table_full=0 conntrack_count=42 conntrack_max=131072 time_wait_timeout=30
+kv-dev-shard-2-r1 table_full=0 conntrack_count=28 conntrack_max=131072 time_wait_timeout=30
