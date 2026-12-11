@@ -12,7 +12,7 @@ ec2_lookup() { # <Name tag> -> "<instance id> <public ip>", cached per run
   local cache="$EC2_SSH_DIR/$1.host"
   if [ ! -s "$cache" ]; then
     aws ec2 describe-instances --region "$AWS_REGION" \
-      --filters "Name=tag:Name,Values=$1" Name=tag:Milestone,Values=m3 Name=instance-state-name,Values=running \
+      --filters "Name=tag:Name,Values=$1" Name=tag:Project,Values=capstone-kv Name=instance-state-name,Values=running \
       --query 'Reservations[0].Instances[0].[InstanceId,PublicIpAddress]' --output text > "$cache"
   fi
   read -r id ip < "$cache"

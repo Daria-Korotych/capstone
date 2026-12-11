@@ -26,6 +26,8 @@ import site.ycsb.StringByteIterator;
  */
 public class KvClient extends DB {
   static final String URL_PROPERTY = "kv.url";
+  /** Bearer JWT (ADR-0018): the coordinator rejects every /tables request without one. */
+  static final String TOKEN_PROPERTY = "kv.token";
   static final String TABLE = "usertable";
   static final String KEY_ATTRIBUTE = "ycsb_key";
 
@@ -42,6 +44,7 @@ public class KvClient extends DB {
 
   private HttpClient http;
   private String baseUrl;
+  private String authorization;
 
   @Override
   public void init() throws DBException {
@@ -50,6 +53,11 @@ public class KvClient extends DB {
       throw new DBException("missing required property " + URL_PROPERTY);
     }
     baseUrl = baseUrl.replaceAll("/+$", "");
+    String token = getProperties().getProperty(TOKEN_PROPERTY);
+    if (token == null || token.isBlank()) {
+      throw new DBException("missing required property " + TOKEN_PROPERTY);
+    }
+    authorization = "Bearer " + token.strip();
     // HTTP/1.1 only: the default h2c upgrade attempt drops the request body on the Python server.
     http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
         .connectTimeout(CONNECT_TIMEOUT).build();
@@ -144,7 +152,8 @@ public class KvClient extends DB {
   }
 
   private HttpRequest.Builder request(String path) {
-    return HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(REQUEST_TIMEOUT);
+    return HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(REQUEST_TIMEOUT)
+        .header("Authorization", authorization);
   }
 
   private static String itemPath(String key) {

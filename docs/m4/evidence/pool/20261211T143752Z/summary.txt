@@ -1,0 +1,6 @@
+pool 20 t8: throughput=175.1 ops/s READ p99=74047 us UPDATE p99=111359 us errors=0 cpu_per_request=5609 us
+pool 20 t32: throughput=153.5 ops/s READ p99=319999 us UPDATE p99=391935 us errors=0 cpu_per_request=6466 us
+pool 40 t8: throughput=172.7 ops/s READ p99=74751 us UPDATE p99=110847 us errors=0 cpu_per_request=5695 us
+pool 40 t32: throughput=148.4 ops/s READ p99=355583 us UPDATE p99=433407 us errors=0 cpu_per_request=6674 us
+pool 128 t8: throughput=173.7 ops/s READ p99=74111 us UPDATE p99=106175 us errors=0 cpu_per_request=5655 us
+pool 128 t32: throughput=146.4 ops/s READ p99=344831 us UPDATE p99=423679 us errors=0 cpu_per_request=6778 us

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import pytest
@@ -11,9 +12,11 @@ from fastapi.testclient import TestClient
 from kv.coordinator.app import create_coordinator_app
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import RING_KEY_SEPARATOR
+from kv.hlc import physical_ms
 from kv.ring import HashRing
 from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
 from kv.shard.app import create_shard_app
+from kv.shard.log import Entry
 
 COORD_HOST = "coord:9000"
 COORD_URL = f"http://{COORD_HOST}"
@@ -43,6 +46,10 @@ READ_QUORUM = 2
 READS_PER_REPLICA = SPREAD_READS * READ_QUORUM // N
 TOLERANCE = 0.05
 STALE_READS = 3
+NEXT_READ_FIRST_INDEX = 1
+ONE_FALLBACK = 1
+CLIENT_CALL_PLUS_LEADER_ATTEMPT = 2
+LEADER_ATTEMPTS = 1
 POLL_DEADLINE_S = 5.0
 POLL_STEP_S = 0.01
 BAD_URLS = ["", "s1:8000", "ftp://s1", "http://", "not a url", "http://[", "http://:80"]
@@ -50,6 +57,11 @@ CREATED, OK, NO_CONTENT = 201, 200, 204
 BAD_REQUEST, NOT_FOUND, UNAVAILABLE = 400, 404, 503
 WEAK_HEADER = "X-Kv-Quorum"
 WEAK = "weak"
+ETAG = "ETag"
+WRITTEN_AT = "X-Kv-Written-At"
+MS_PER_S = 1000
+WRITTEN_AT_TOLERANCE_S = 60
+WRITTEN_AT_ROUNDING_S = 1
 
 
 class FakeClock:
@@ -182,6 +194,23 @@ async def test_put_then_get_quorum(cluster):
     assert (await cluster.delete(item_url())).status_code == NO_CONTENT
 
 
+async def test_versions_exposed_as_headers(cluster):
+    created = await cluster.put(item_url(), json=ITEM_V1)
+    updated = await cluster.put(item_url(), json=ITEM_V2)
+    version = int(updated.headers[ETAG].strip('"'))
+    assert version > int(created.headers[ETAG].strip('"'))
+    read = await cluster.get(item_url())
+    assert int(read.headers[ETAG].strip('"')) == version
+    written_at = datetime.fromisoformat(read.headers[WRITTEN_AT])
+    assert written_at.utcoffset() == timedelta(0)
+    assert written_at.timestamp() == pytest.approx(
+        physical_ms(version) / MS_PER_S, abs=WRITTEN_AT_ROUNDING_S
+    )
+    assert abs(written_at.timestamp() - time.time()) < WRITTEN_AT_TOLERANCE_S
+    deleted = await cluster.delete(item_url())
+    assert int(deleted.headers[ETAG].strip('"')) > version
+
+
 async def test_reads_spread_over_replicas(cluster):
     assert (await cluster.put(item_url(), json=ITEM_V1)).status_code == CREATED
     for _ in range(SPREAD_READS):
@@ -216,7 +245,7 @@ async def test_stale_follower_r1_vs_r2(cluster):
         assert (await cluster.get(item_url())).json()["name"] == ITEM_V2["name"]
     await cluster.drain()
     replica = cluster.replicas[r3].state.replica
-    assert replica.store.get(TABLE, PK, None).version == 2
+    assert replica.store.get(TABLE, PK, None).offset == 2
     assert replica.log.last_offset == 1  # repair fixes state, not the log
 
 
@@ -230,7 +259,7 @@ async def test_delete_not_resurrected_by_repair(cluster):
         assert (await cluster.head(item_url())).status_code == NOT_FOUND
     await cluster.drain()
     tombstone = cluster.store(r3).get(TABLE, PK, None)
-    assert (tombstone.op, tombstone.version) == ("delete", 2)
+    assert (tombstone.op, tombstone.offset) == ("delete", 2)
 
 
 async def test_leader_down_writes_503_reads_ok(cluster):
@@ -270,13 +299,21 @@ async def test_leader_unreachable_or_stale_role_is_leader_unavailable(cluster):
     assert response.json() == {"error": "leader_unavailable", "shard": owner}
 
 
+def leader_hlc(cluster, shard, offset):
+    replica = cluster.replicas[replica_id(shard, LEADER_SUFFIX)].state.replica
+    return replica.log.read_after(offset - 1, 1)[0].hlc
+
+
 async def test_leader_503_passes_through(cluster):
     owner = cluster.owner(PK)
     for suffix in REPLICA_SUFFIXES[1:]:
         cluster.stop(replica_id(owner, suffix))
     response = await cluster.put(item_url(), json=ITEM_V1)
     assert response.status_code == UNAVAILABLE
-    assert response.json() == {"error": "write_quorum_not_reached", "version": 1}
+    assert response.json() == {
+        "error": "write_quorum_not_reached",
+        "version": leader_hlc(cluster, owner, 1),
+    }
 
 
 async def test_read_quorum_not_reached(cluster):
@@ -287,6 +324,49 @@ async def test_read_quorum_not_reached(cluster):
     assert response.status_code == UNAVAILABLE
     assert response.json() == {"error": "read_quorum_not_reached", "shard": owner}
     assert (await cluster.head(item_url())).status_code == UNAVAILABLE
+
+
+def read_fallbacks(cluster: Cluster, shard: str) -> float:
+    registry = cluster.coordinator.state.metrics_registry
+    return registry.get_sample_value("kv_read_fallbacks_total", {"shard": shard}) or 0.0
+
+
+async def test_read_falls_back_to_next_replica(cluster):
+    assert (await cluster.put(item_url(), json=ITEM_V1)).status_code == CREATED
+    owner = cluster.owner(PK)
+    # Peeking advances the round-robin by one, so the next read starts at the second entry.
+    peeked = cluster.coordinator.state.registry.read_order(owner)
+    cluster.stop(peeked[NEXT_READ_FIRST_INDEX].replica_id)
+    response = await cluster.get(item_url())
+    assert response.status_code == OK
+    assert response.json()["name"] == ITEM_V1["name"]
+    assert read_fallbacks(cluster, owner) == ONE_FALLBACK
+
+
+async def test_read_503_when_replicas_run_out(cluster):
+    owner = cluster.owner(PK)
+    for suffix in REPLICA_SUFFIXES[1:]:
+        cluster.stop(replica_id(owner, suffix))
+    response = await cluster.get(item_url())
+    assert response.status_code == UNAVAILABLE
+    assert response.json() == {"error": "read_quorum_not_reached", "shard": owner}
+    assert read_fallbacks(cluster, owner) == ONE_FALLBACK  # one replacement fetch, also dead
+
+
+async def test_write_not_retried(cluster):
+    owner = cluster.owner(PK)
+    leader_host = host_of(replica_id(owner, LEADER_SUFFIX))
+    cluster.stop(replica_id(owner, LEADER_SUFFIX))
+    attempts = []
+
+    async def count(request):
+        attempts.append(request.url)
+
+    cluster.http.event_hooks["request"].append(count)
+    response = await cluster.put(item_url(), json=ITEM_V1)
+    assert response.status_code == UNAVAILABLE
+    assert len(attempts) == CLIENT_CALL_PLUS_LEADER_ATTEMPT
+    assert sum(leader_host in str(u) for u in attempts) == LEADER_ATTEMPTS
 
 
 async def test_coordinator_logs_5xx_reason(cluster, caplog):
@@ -423,3 +503,37 @@ def test_sharded_mode_builds_its_own_client(tmp_path):
         response = client.get(item_url())
     assert response.status_code == UNAVAILABLE
     assert response.json() == {"error": "no_shards"}
+
+
+LOW_HLC = 100
+HIGH_HLC = 200
+HIGH_OFFSET_LOW_HLC = 9
+REPLICA_ID_FOR_ENTRY = "x"
+NEW_NAME = "new"
+OLD_NAME = "old"
+
+
+async def test_read_winner_by_hlc(cluster):
+    owner = cluster.owner(PK)
+    r1, r2, r3 = (cluster.replicas[replica_id(owner, s)].state.replica for s in REPLICA_SUFFIXES)
+
+    def entry(offset, hlc, name):
+        return Entry(
+            offset,
+            "put",
+            TABLE,
+            PK,
+            None,
+            {"user_id": PK, "name": name},
+            0.0,
+            hlc,
+            REPLICA_ID_FOR_ENTRY,
+        )
+
+    r1.store.apply(entry(1, HIGH_HLC, NEW_NAME))
+    r2.store.apply(entry(HIGH_OFFSET_LOW_HLC, LOW_HLC, OLD_NAME))
+    await started(cluster, w=2, r=N)
+    assert (await cluster.get(item_url())).json()["name"] == NEW_NAME
+    await cluster.drain()
+    assert r2.store.get(TABLE, PK, None).hlc == HIGH_HLC
+    assert r3.store.get(TABLE, PK, None).hlc == HIGH_HLC

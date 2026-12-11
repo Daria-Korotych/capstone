@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Runs YCSB (workloads m2-a and m2-c) from a short-lived EC2 client against a deployed kv-app.
-# The kv-bench stack is always deleted on exit.
+# The kv-bench stack is deleted on exit unless KEEP_STACK=1 (then later runs and scripts/m4/demo-alerts.sh reuse it;
+# delete it by hand afterwards).
 # Optional env (defaults reproduce M2): WORKLOADS, THREAD_COUNTS (space-separated), EVIDENCE_DIR, MILESTONE,
-# SKIP_LOAD=1 (data already loaded; quorum changes do not touch replicas).
+# SKIP_LOAD=1 (data already loaded; quorum changes do not touch replicas), OPERATION_COUNT (overrides the workload's).
+# Signs its own bench token with the private key at $KV_JWT_KEY (default ~/.config/kv/jwt-ed25519.pem).
 set -euo pipefail
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$DIR/env.sh"
@@ -22,20 +24,30 @@ read -r -a WORKLOADS <<<"${WORKLOADS:-m2-a m2-c}"
 read -r -a THREAD_COUNTS <<<"${THREAD_COUNTS:-1 8 32}"
 MILESTONE=${MILESTONE:-m2}
 SKIP_LOAD=${SKIP_LOAD:-0}
+KEEP_STACK=${KEEP_STACK:-0}
+OPERATION_COUNT=${OPERATION_COUNT:-}
 COORDINATOR_PORT=8080
 RUN_TIMEOUT_S=1800                  # upper bound for one remote YCSB run
 VNODES=200                          # DEFAULT_VNODES in src/kv/settings.py
+BENCH_SCOPES="read write admin"
+BENCH_TOKEN_TTL_S=28800             # 8 h, spec R7 bench token
 EVIDENCE_DIR=${EVIDENCE_DIR:-"$DIR/../docs/m2/evidence/bench/$(date -u +%Y%m%dT%H%M%SZ)"}
 
 "$DIR/check-session.sh" >/dev/null
+# YCSB echoes its command line, token included, to stderr only: evidence files take stdout.
+TOKEN=$("$DIR/m4/issue-token.sh" bench "$BENCH_SCOPES" "*" "$BENCH_TOKEN_TTL_S")
 
 WORK=$(mktemp -d)
 cleanup() {
   local rc=$?
   trap - EXIT
-  echo "deleting stack $BENCH_STACK" >&2
-  aws cloudformation delete-stack --stack-name "$BENCH_STACK" --region "$AWS_REGION" || true
-  aws cloudformation wait stack-delete-complete --stack-name "$BENCH_STACK" --region "$AWS_REGION" || echo "WARNING: $BENCH_STACK not confirmed deleted; delete it by hand" >&2
+  if [ "$KEEP_STACK" = 1 ]; then
+    echo "keeping stack $BENCH_STACK (KEEP_STACK=1): delete it by hand" >&2
+  else
+    echo "deleting stack $BENCH_STACK" >&2
+    aws cloudformation delete-stack --stack-name "$BENCH_STACK" --region "$AWS_REGION" || true
+    aws cloudformation wait stack-delete-complete --stack-name "$BENCH_STACK" --region "$AWS_REGION" || echo "WARNING: $BENCH_STACK not confirmed deleted; delete it by hand" >&2
+  fi
   rm -rf "$WORK"
   exit "$rc"
 }
@@ -110,7 +122,7 @@ docker save "$IMAGE" | gzip | ssh "${SSH_OPTS[@]}" "$SSH_USER@$BENCH_IP" docker 
 
 mkdir -p "$EVIDENCE_DIR"
 KV_URL="http://$COORDINATOR_PRIVATE_IP:$COORDINATOR_PORT"
-ycsb() { bench_ssh timeout "$RUN_TIMEOUT_S" docker run --rm "$IMAGE" "$@" -p "kv.url=$KV_URL"; }
+ycsb() { bench_ssh timeout "$RUN_TIMEOUT_S" docker run --rm "$IMAGE" "$@" -p "kv.url=$KV_URL" -p "kv.token=$TOKEN"; }
 
 if [ "$SKIP_LOAD" = 1 ]; then
   echo "skipping load: data already in place" >&2
@@ -138,7 +150,7 @@ workload_prop() { grep "^$2=" "$DIR/../bench/workloads/$1" | cut -d= -f2; }
   echo "shard_nodes: $(grep -c '^http' "$EVIDENCE_DIR/shards.txt")"
   echo "vnodes: $VNODES"
   for workload in "${WORKLOADS[@]}"; do
-    echo "$workload: recordcount=$(workload_prop "$workload" recordcount) operationcount=$(workload_prop "$workload" operationcount)"
+    echo "$workload: recordcount=$(workload_prop "$workload" recordcount) operationcount=${OPERATION_COUNT:-$(workload_prop "$workload" operationcount)}"
   done
   echo "threads: ${THREAD_COUNTS[*]}"
   echo "coordinator_health: $(coordinator_ssh "curl -s http://localhost:$COORDINATOR_PORT/health")"
@@ -147,7 +159,7 @@ workload_prop() { grep "^$2=" "$DIR/../bench/workloads/$1" | cut -d= -f2; }
 for workload in "${WORKLOADS[@]}"; do
   for threads in "${THREAD_COUNTS[@]}"; do
     out="$EVIDENCE_DIR/$workload-t$threads.txt"
-    ycsb -t -P "/workloads/$workload" -threads "$threads" > "$out"
+    ycsb -t -P "/workloads/$workload" -threads "$threads" ${OPERATION_COUNT:+-p "operationcount=$OPERATION_COUNT"} > "$out"
     awk -F', ' -v run="$workload t$threads" '
       /^\[OVERALL\], Throughput/ { tp = $3 }
       /^\[(READ|UPDATE)\], 50thPercentileLatency/ { p50[substr($1, 2, length($1) - 2)] = $3 }

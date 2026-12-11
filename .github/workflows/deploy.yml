@@ -25,6 +25,8 @@ defaults:
 env:
   OWNER: korotych
   IMAGE_TAG: ${{ inputs.image_tag || github.event.workflow_run.head_sha }}
+  # Public, not a secret (ADR-0018): the coordinator only verifies.
+  KV_JWT_PUBLIC_KEY: ${{ vars.KV_JWT_PUBLIC_KEY }}
 
 jobs:
   deploy:
@@ -48,6 +50,18 @@ jobs:
           OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
         run: |
           [ -n "$OPERATOR_CIDR" ] || { echo "::error::OPERATOR_CIDR secret is empty: run scripts/push-session-creds.sh"; exit 1; }
+      - name: Require JWT keys
+        env:
+          KV_JWT_PRIVATE_KEY: ${{ secrets.KV_JWT_PRIVATE_KEY }}
+        run: |
+          [ -n "$KV_JWT_PUBLIC_KEY" ] || { echo "::error::KV_JWT_PUBLIC_KEY variable is empty: set it to the line printed by scripts/m4/make-keys.sh"; exit 1; }
+          [ -n "$KV_JWT_PRIVATE_KEY" ] || { echo "::error::KV_JWT_PRIVATE_KEY secret is empty: set it to ~/.config/kv/jwt-ed25519.pem"; exit 1; }
+      # Verify app signs the smoke tokens with scripts/m4/issue-token.sh, which imports kv.tokens from this package.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e .
       - id: aws
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -73,7 +87,30 @@ jobs:
           [ -n "$IP" ] || { echo "::error::cannot detect runner IP"; exit 1; }
           # stdout carries CoordinatorUrl, which must not reach the public log.
           scripts/deploy-app.sh "$OWNER" "$IMAGE_TAG" "$IP/32" >/dev/null
-      - run: scripts/verify-app.sh
+      - name: Verify app
+        env:
+          KV_JWT_PRIVATE_KEY: ${{ secrets.KV_JWT_PRIVATE_KEY }}
+        run: |
+          # The key exists only in a mode-600 temp file, removed as soon as the 1 h smoke tokens are signed.
+          # Tokens are masked here: verify-app.sh hides smoke output, so a mask inside smoke.sh would never reach the runner.
+          token_ttl_s=3600
+          key=$(mktemp "$RUNNER_TEMP/kv-jwt.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$KV_JWT_PRIVATE_KEY" > "$key"
+          KV_TOKEN=$(KV_JWT_KEY=$key scripts/m4/issue-token.sh bench "read write admin" "*" "$token_ttl_s")
+          echo "::add-mask::$KV_TOKEN"
+          KV_READ_TOKEN=$(KV_JWT_KEY=$key scripts/m4/issue-token.sh smoke-reader read "*" "$token_ttl_s")
+          echo "::add-mask::$KV_READ_TOKEN"
+          rm -f "$key"
+          export KV_TOKEN KV_READ_TOKEN
+          scripts/verify-app.sh
+      - name: Deploy monitoring
+        env:
+          OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+        run: |
+          # stdout carries GrafanaUrl, which must not reach the public log.
+          scripts/deploy-monitoring.sh "$OWNER" "$IMAGE_TAG" >/dev/null
       - name: Close CI access
         # Skipped only when Deploy app never ran; if it failed midway the rule may exist, so still close it. Reruns the same ImageTag without CiCidr: rule removed, no instance replacement.
         if: always() && steps.deploy.outcome != 'skipped'

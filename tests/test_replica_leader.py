@@ -4,11 +4,15 @@ import time
 import httpx
 import pytest
 
+from kv.hlc import HybridClock
 from kv.settings import Settings
 from kv.shard.app import LOG_FILE, create_shard_app
 from kv.shard.heartbeat import heartbeat_body
 from kv.shard.leader import FollowerLink, recover
+from kv.shard.log import ReplicationLog
 from kv.shard.membership import ReplicaInfo
+from kv.shard.replica import Replica
+from kv.storage import VersionedStore
 
 SHARD_ID = "s1"
 LEADER_ID = "r1"
@@ -24,6 +28,8 @@ TABLE = "users"
 PK = "u1"
 ITEM = {"id": PK, "name": "Ann"}
 REPLICATE_TIMEOUT_S = 0.2
+# 8x50 concurrent writes queue behind each other; on a slow CI runner 0.2 s turns into 503s.
+CONCURRENT_REPLICATE_TIMEOUT_S = 2.0
 QUORUM_SLACK_S = 0.5
 POLL_DEADLINE_S = 5.0
 POLL_STEP_S = 0.01
@@ -63,7 +69,7 @@ class Net:
         return await httpx.ASGITransport(app=self.apps[host]).handle_async_request(request)
 
 
-def make_app(net, tmp_path, replica_id):
+def make_app(net, tmp_path, replica_id, replicate_timeout_s=REPLICATE_TIMEOUT_S):
     settings = Settings(
         role="shard",
         shard_id=SHARD_ID,
@@ -71,7 +77,7 @@ def make_app(net, tmp_path, replica_id):
         replica_role="leader" if replica_id == LEADER_ID else "follower",
         advertise_url=f"http://{HOSTS[replica_id]}",
         data_dir=tmp_path / replica_id,
-        replicate_timeout_s=REPLICATE_TIMEOUT_S,
+        replicate_timeout_s=replicate_timeout_s,
         n=N,
     )
     app = create_shard_app(settings, client=net.client)
@@ -96,9 +102,14 @@ async def recover_leader(app, net, *follower_ids, reported_offset=None):
 
 
 @pytest.fixture
-async def cluster(tmp_path):
+def replicate_timeout_s():
+    return REPLICATE_TIMEOUT_S
+
+
+@pytest.fixture
+async def cluster(tmp_path, replicate_timeout_s):
     net = Net()
-    apps = {rid: make_app(net, tmp_path, rid) for rid in HOSTS}
+    apps = {rid: make_app(net, tmp_path, rid, replicate_timeout_s) for rid in HOSTS}
     assert await recover_leader(apps[LEADER_ID], net, *FOLLOWER_IDS)
     yield net, apps
     for app in net.apps.values():
@@ -107,6 +118,10 @@ async def cluster(tmp_path):
 
 async def put(net, pk=PK, w=2, host=LEADER_HOST, item=ITEM):
     return await net.client.put(url(host, pk), params={"w": w}, json=item)
+
+
+def hlc_at(app, offset):
+    return app.state.replica.log.read_after(offset - 1, 1)[0].hlc
 
 
 def offsets(app):
@@ -124,32 +139,35 @@ async def test_write_w2_waits_for_one_follower(cluster):
     net, apps = cluster
     response = await put(net)
     assert response.status_code == CREATED
-    assert response.headers["ETag"] == '"1"'
+    assert response.headers["ETag"] == f'"{hlc_at(apps[LEADER_ID], 1)}"'
     assert response.json() == ITEM
     assert max(offsets(apps[F1_ID]), offsets(apps[F2_ID])) == 1
 
 
 async def test_put_replace_and_delete(cluster):
-    net, _ = cluster
+    net, apps = cluster
     assert (await put(net)).status_code == CREATED
     replaced = await put(net)
     assert replaced.status_code == OK
-    assert replaced.headers["ETag"] == '"2"'
+    assert replaced.headers["ETag"] == f'"{hlc_at(apps[LEADER_ID], 2)}"'
     deleted = await net.client.delete(url(LEADER_HOST), params={"w": 2})
     assert deleted.status_code == NO_CONTENT
-    assert deleted.headers["ETag"] == '"3"'
+    assert deleted.headers["ETag"] == f'"{hlc_at(apps[LEADER_ID], 3)}"'
     assert (await net.client.get(url(LEADER_HOST))).json()["op"] == "delete"
     assert (await put(net)).status_code == CREATED
 
 
 async def test_write_w2_with_both_followers_down(cluster):
-    net, _ = cluster
+    net, apps = cluster
     net.down |= {F1_HOST, F2_HOST}
     started = time.monotonic()
     response = await put(net)
     assert time.monotonic() - started < REPLICATE_TIMEOUT_S + QUORUM_SLACK_S
     assert response.status_code == UNAVAILABLE
-    assert response.json() == {"error": "write_quorum_not_reached", "version": 1}
+    assert response.json() == {
+        "error": "write_quorum_not_reached",
+        "version": hlc_at(apps[LEADER_ID], 1),
+    }
     visible = await net.client.get(url(LEADER_HOST))
     assert visible.json()["item"] == ITEM
 
@@ -167,8 +185,12 @@ async def test_follower_rejects_writes(cluster):
     assert response.json() == {"error": "not_leader"}
 
 
+@pytest.mark.parametrize("replicate_timeout_s", [CONCURRENT_REPLICATE_TIMEOUT_S])
 async def test_concurrent_writes_replicate_in_order(cluster):
     net, apps = cluster
+    assert (
+        apps[LEADER_ID].state.replica.settings.replicate_timeout_s == CONCURRENT_REPLICATE_TIMEOUT_S
+    )
 
     async def writer(n):
         for i in range(WRITES_PER_WRITER):
@@ -259,7 +281,7 @@ async def test_leader_recovers_tail_from_follower(cluster, tmp_path):
     assert offsets(leader) == WRITES_BEFORE_CRASH
     response = await put(net)
     assert response.status_code == CREATED
-    assert response.headers["ETag"] == f'"{WRITES_BEFORE_CRASH + 1}"'
+    assert response.headers["ETag"] == f'"{hlc_at(leader, WRITES_BEFORE_CRASH + 1)}"'
 
 
 async def test_recovery_waits_for_all_followers(tmp_path):
@@ -277,4 +299,55 @@ async def test_recovery_pulls_despite_stale_membership_offsets(cluster, tmp_path
     assert await recover_leader(leader, net, *FOLLOWER_IDS, reported_offset=stale)
     assert offsets(leader) == WRITES_BEFORE_CRASH
     response = await put(net)
-    assert response.headers["ETag"] == f'"{WRITES_BEFORE_CRASH + 1}"'
+    assert response.headers["ETag"] == f'"{hlc_at(leader, WRITES_BEFORE_CRASH + 1)}"'
+
+
+REPLICA_ID = "r1"
+CLOCK_START_MS = 1_700_000_000_000
+CLOCK_BEHIND_MS = 10_000
+ORDER_WRITES = 50
+CLOCK_PATTERN_MS = (0, 0, 1, -5, 2, 2, 0)
+WRITES_PER_MS = 2
+RESTART_WRITES = 3
+
+
+class AlwaysAcked:
+    async def replicate(self, entry, needed, timeout):
+        return True
+
+
+def solo_replica(tmp_path, now_ms):
+    settings = Settings(
+        role="shard", shard_id=SHARD_ID, replica_id=REPLICA_ID, replica_role="leader",
+        data_dir=tmp_path,
+    )  # fmt: skip
+    replica = Replica(
+        settings, ReplicationLog(tmp_path / LOG_FILE, False), VersionedStore(), HybridClock(now_ms)
+    )
+    replica.load()
+    replica.replicator = AlwaysAcked()
+    return replica
+
+
+async def test_hlc_order_matches_offset_order(tmp_path):
+    ticks = iter(
+        CLOCK_START_MS + i // WRITES_PER_MS + CLOCK_PATTERN_MS[i % len(CLOCK_PATTERN_MS)]
+        for i in range(ORDER_WRITES)
+    )
+    replica = solo_replica(tmp_path, lambda: next(ticks))
+    for i in range(ORDER_WRITES):
+        await replica.write("put", TABLE, PK, None, {"n": i}, 1)
+    entries = replica.log.read_after(0, ORDER_WRITES)
+    assert [e.hlc for e in entries] == sorted(e.hlc for e in entries)
+    assert len({e.hlc for e in entries}) == ORDER_WRITES
+    assert {e.replica_id for e in entries} == {REPLICA_ID}
+
+
+async def test_restart_never_reissues_smaller_hlc(tmp_path):
+    replica = solo_replica(tmp_path, lambda: CLOCK_START_MS)
+    for i in range(RESTART_WRITES):
+        await replica.write("put", TABLE, PK, None, {"n": i}, 1)
+    old_max = replica.clock.last
+    reborn = solo_replica(tmp_path, lambda: CLOCK_START_MS - CLOCK_BEHIND_MS)
+    entry, _ = await reborn.write("put", TABLE, PK, None, {"n": RESTART_WRITES}, 1)
+    assert entry.hlc > old_max

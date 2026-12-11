@@ -50,7 +50,7 @@ TS = 1.0
 
 def _entry(offset: int, op: str = "put") -> Entry:
     item = ITEM if op == "put" else None
-    return Entry(offset, op, TABLE, PK, SK, item, TS)  # type: ignore[arg-type]
+    return Entry(offset, op, TABLE, PK, SK, item, TS, offset, "")  # type: ignore[arg-type]
 
 
 def test_newer_version_wins():

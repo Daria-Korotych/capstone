@@ -15,17 +15,30 @@ class Entry:
     sk: str | None
     item: dict | None
     ts: float
+    hlc: int
+    replica_id: str
 
     @property
     def version(self) -> int:
-        return self.offset
+        return self.hlc
 
     def to_json(self) -> dict:
         return {**asdict(self), "version": self.version}
 
     @classmethod
     def from_json(cls, d: dict) -> "Entry":
-        return cls(d["offset"], d["op"], d["table"], d["pk"], d.get("sk"), d.get("item"), d["ts"])
+        # M3 logs carry neither hlc nor replica_id; offset keeps their order.
+        return cls(
+            d["offset"],
+            d["op"],
+            d["table"],
+            d["pk"],
+            d.get("sk"),
+            d.get("item"),
+            d["ts"],
+            d.get("hlc", d["offset"]),
+            d.get("replica_id", ""),
+        )
 
 
 class LogGapError(Exception):

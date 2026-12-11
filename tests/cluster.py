@@ -3,6 +3,7 @@ from collections.abc import Iterable
 import httpx
 from fastapi import FastAPI
 
+from kv.http import propagate_trace
 from kv.shard.follower import follower_tick
 from kv.shard.heartbeat import heartbeat_body
 from kv.shard.leader import recover
@@ -22,7 +23,9 @@ def asgi_router(apps: dict[str, FastAPI], down: set[str] | None = None) -> httpx
             raise httpx.ConnectError("connection refused", request=request)
         return await httpx.ASGITransport(app=apps[host]).handle_async_request(request)
 
-    return httpx.AsyncClient(transport=httpx.MockTransport(route))
+    return httpx.AsyncClient(
+        transport=httpx.MockTransport(route), event_hooks={"request": [propagate_trace]}
+    )
 
 
 async def heartbeat_round(

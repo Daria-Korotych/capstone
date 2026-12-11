@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: demo-failover.sh [compose | aws <Owner>]. Spec R6: a follower misses a write, R=1 reads it stale, R=2 repairs it.
+# Signs a bench token with the private key at $KV_JWT_KEY (default ~/.config/kv/jwt-ed25519.pem).
 set -euo pipefail
 
 usage() { echo "usage: demo-failover.sh [compose | aws <Owner>]" >&2; exit 2; }
@@ -25,10 +26,15 @@ table="demo_$(date +%s)"
 key=""
 v1='{"v":"v1"}'
 v2='{"v":"v2"}'
+token_ttl_s=3600
+bench_scopes="read write admin"
+all_tables="*"
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "DEMO FAILED: $*" >&2; exit 1; }
-json() { curl -s -w ' [HTTP %{http_code}]\n' "$@"; }
+token=$("$dir/../m4/issue-token.sh" bench "$bench_scopes" "$all_tables" "$token_ttl_s") || fail "cannot issue the bench token"
+kv() { curl -H "Authorization: Bearer $token" "$@"; }
+json() { kv -s -w ' [HTTP %{http_code}]\n' "$@"; }
 wait_for() { # <description> <command...>
   local what=$1; shift
   local deadline=$((SECONDS + ready_timeout_s))
@@ -41,6 +47,8 @@ wait_for() { # <description> <command...>
 # --- mode adapters: the only code that differs between compose and aws ---
 # replica_get/replica_has take <leader|victim> <path>: the shard-1 leader (r1) or the demo victim (r3).
 if [ "$mode" = compose ]; then
+  # Recreating the coordinator re-reads docker-compose.yml, which needs the real key.
+  [ -n "${KV_JWT_PUBLIC_KEY:-}" ] || fail "set KV_JWT_PUBLIC_KEY (the value the stack was started with)"
   base=http://localhost:8080
   replica_url() { if [ "$1" = leader ]; then echo http://localhost:8091; else echo http://localhost:8093; fi; }
   stop_replica() { docker compose stop "$1" >/dev/null; }
@@ -93,7 +101,7 @@ trap cleanup EXIT
 
 entry_version() { replica_get "$1" "/internal/items/$table/$key" | jq -r '.version // "none"'; }
 show_versions() { echo "entry version: leader $(entry_version leader), $victim $(entry_version victim)"; }
-get_value() { curl -s "$base/tables/$table/items/$key" | jq -r '.v // "none"'; }
+get_value() { kv -s "$base/tables/$table/items/$key" | jq -r '.v // "none"'; }
 
 step "0. cluster at W=2 R=2"
 set_quorum 2 2
@@ -102,7 +110,7 @@ json -X POST "$base/tables" -H 'content-type: application/json' -d "$(jq -cn --a
 # The demo replica set is shard-1's: probe for a key that hashes to it.
 for i in $(seq "$max_key_probes"); do
   candidate="k$i"
-  wait_for "PUT $candidate" curl -sf -X PUT "$base/tables/$table/items/$candidate" -H 'content-type: application/json' -d "$v1"
+  wait_for "PUT $candidate" kv -sf -X PUT "$base/tables/$table/items/$candidate" -H 'content-type: application/json' -d "$v1"
   if leader_has "$candidate"; then key=$candidate; break; fi
 done
 [ -n "$key" ] || fail "no key landed on shard-1 in $max_key_probes probes"
@@ -157,7 +165,7 @@ step "restore catch-up on $victim"
 start_replica "$victim" true
 # Until the coordinator's view of the restarted replica settles, reads can answer 503; leave a calm cluster behind.
 stable_reads() {
-  for _ in $(seq "$settle_reads"); do [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/tables/$table/items/$key")" = 200 ] || return 1; done
+  for _ in $(seq "$settle_reads"); do [ "$(kv -s -o /dev/null -w '%{http_code}' "$base/tables/$table/items/$key")" = 200 ] || return 1; done
 }
 wait_for "$victim ready" replica_ready
 wait_for "reads to settle" stable_reads

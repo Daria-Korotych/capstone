@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -6,9 +7,12 @@ from typing import Annotated, Literal
 import httpx
 from fastapi import Body, FastAPI, Query, Response
 from fastapi.responses import JSONResponse
+from prometheus_client import CollectorRegistry
 from pydantic import BaseModel
 
 from kv.http import internal_client
+from kv.obs.logs import install_trace_middleware
+from kv.obs.metrics import ReplicaMetrics, metrics_response
 from kv.settings import Settings
 from kv.shard.follower import follower_tick
 from kv.shard.heartbeat import heartbeat_loop
@@ -17,6 +21,8 @@ from kv.shard.log import Entry, LogGapError, ReplicationLog
 from kv.shard.membership import Membership
 from kv.shard.replica import QuorumNotReached, Replica
 from kv.storage import VersionedStore
+
+log = logging.getLogger(__name__)
 
 ITEM_PATH = "/internal/items/{table}/{pk:path}"
 LOG_FILE = "log.jsonl"
@@ -37,9 +43,21 @@ class EntryBody(BaseModel):
     sk: str | None = None
     item: dict | None = None
     ts: float
+    hlc: int
+    replica_id: str
 
     def to_entry(self) -> Entry:
-        return Entry(self.offset, self.op, self.table, self.pk, self.sk, self.item, self.ts)
+        return Entry(
+            self.offset,
+            self.op,
+            self.table,
+            self.pk,
+            self.sk,
+            self.item,
+            self.ts,
+            self.hlc,
+            self.replica_id,
+        )
 
 
 class ReplicateBody(BaseModel):
@@ -48,10 +66,15 @@ class ReplicateBody(BaseModel):
 
 def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    store = VersionedStore()
+    metrics_registry = CollectorRegistry()
+    metrics = ReplicaMetrics(metrics_registry, settings.shard_id or "", settings.replica_id or "")
+    metrics.track_items(store)
     replica = Replica(
         settings,
         ReplicationLog(settings.data_dir / LOG_FILE, settings.log_fsync),
-        VersionedStore(),
+        store,
+        metrics=metrics,
     )
     replica.load()
     membership = Membership()
@@ -101,7 +124,11 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
                 await replica.replicator.close()
 
     app = FastAPI(lifespan=lifespan)
+    install_trace_middleware(
+        app, __name__, {"shard": settings.shard_id, "replica": settings.replica_id}
+    )
     app.state.replica = replica
+    app.state.metrics_registry = metrics_registry
     app.state.membership = membership
     app.state.incarnation = incarnation
 
@@ -109,6 +136,7 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
     @app.get(ITEM_PATH)
     async def get_item(table: str, pk: str, sk: str | None = None):
         replica.reads += 1
+        metrics.reads.inc()
         entry = replica.store.get(table, pk, sk or None)
         if entry is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
@@ -154,6 +182,14 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
 
     @app.post("/internal/replicate")
     async def replicate(body: ReplicateBody):
+        log.info(
+            "replicate",
+            extra={
+                "batch": len(body.entries),
+                "shard": settings.shard_id,
+                "replica": settings.replica_id,
+            },
+        )
         try:
             last = replica.apply_entries([e.to_entry() for e in body.entries])
         except LogGapError as gap:
@@ -169,6 +205,10 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
         if limit < 1:
             return JSONResponse({"error": "bad_limit"}, status_code=BAD_REQUEST)
         return {"entries": [e.to_json() for e in replica.log.read_after(after, limit)]}
+
+    @app.get("/metrics")
+    async def prometheus_metrics():
+        return metrics_response(metrics_registry)
 
     @app.get("/health")
     async def health():

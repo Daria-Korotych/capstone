@@ -87,11 +87,16 @@ class ReplicaRegistry:
             return self._leader(shard_id, now)
 
     def read_set(self, shard_id: str, r: int) -> list[ReplicaRecord]:
-        """Up to r alive replicas: non-lagging ones round-robin, topped up least-lagging first.
+        """The first r replicas of `read_order`.
 
         With R + W > N freshness comes from quorum intersection, so lag alone never
         shrinks the set below r; the lag filter only bounds staleness for small r.
         """
+        return self.read_order(shard_id)[:r]
+
+    def read_order(self, shard_id: str) -> list[ReplicaRecord]:
+        """Every alive replica in read priority: non-lagging ones round-robin, then lagging
+        ones least-lagging first. Each call advances the shard's round-robin counter."""
         now = self._clock()
         with self._lock:
             alive = sorted(
@@ -106,13 +111,10 @@ class ReplicaRegistry:
             )
             start = self._read_counters.get(shard_id, 0)
             self._read_counters[shard_id] = start + 1
-            chosen = []
             if eligible:
                 start %= len(eligible)
-                chosen = [
-                    eligible[(start + i) % len(eligible)] for i in range(min(r, len(eligible)))
-                ]
-            return chosen + lagging[: r - len(chosen)]
+                eligible = eligible[start:] + eligible[:start]
+            return eligible + lagging
 
     def views(self) -> list[ShardView]:
         now = self._clock()

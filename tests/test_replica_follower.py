@@ -29,6 +29,8 @@ def entry(offset, op="put", pk=PK, item=None):
         "sk": None,
         "item": item,
         "ts": TS,
+        "hlc": offset,
+        "replica_id": "",
     }
 
 
@@ -126,3 +128,21 @@ def test_invalid_op_rejected_and_log_unchanged(client, tmp_path):
     response = client.post("/internal/replicate", json={"entries": [bad]})
     assert response.status_code == UNPROCESSABLE
     assert not (tmp_path / LOG_FILE).exists()
+
+
+FAR_FUTURE_HLC = 1 << 60
+HTTP_OK = 200
+
+
+def test_follower_observes_hlc(client):
+    far = {**entry(1), "hlc": FAR_FUTURE_HLC}
+    assert client.post("/internal/replicate", json={"entries": [far]}).status_code == HTTP_OK
+    assert client.app.state.replica.clock.last >= FAR_FUTURE_HLC
+
+
+def test_repair_observes_hlc(client):
+    clock = client.app.state.replica.clock
+    assert clock.last < FAR_FUTURE_HLC
+    repair = {**entry(1), "hlc": FAR_FUTURE_HLC}
+    assert client.post("/internal/repair", json=repair).status_code == HTTP_OK
+    assert clock.last >= FAR_FUTURE_HLC

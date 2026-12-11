@@ -1,31 +1,49 @@
 import logging
-import re
+import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from prometheus_client import CollectorRegistry
 
+from kv.auth import ITEM_PATH_RE, install_auth_middleware, load_public_key
 from kv.coordinator.backends import Backend, LocalBackend
 from kv.coordinator.catalog import Catalog, TableConflict
 from kv.coordinator.errors import ApiError
 from kv.coordinator.models import ReplicaHeartbeat, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
+from kv.hlc import physical_ms
 from kv.http import internal_client
+from kv.obs.logs import install_trace_middleware
+from kv.obs.metrics import CoordinatorMetrics, RegistryCollector, metrics_response
 from kv.ring import HashRing
-from kv.settings import Settings
+from kv.settings import ROLE_COORDINATOR, Settings
 
 log = logging.getLogger(__name__)
 
 ITEM_PATH = "/tables/{table}/items/{pk:path}"
-ITEM_PATH_RE = re.compile(r"^/tables/[^/]+/items/")
 QUORUM_HEADER = "X-Kv-Quorum"
 WEAK_QUORUM = "weak"
 STATUS_CREATED = 201
+ETAG_HEADER = "ETag"
+WRITTEN_AT_HEADER = "X-Kv-Written-At"
+MS_PER_S = 1000
+# Bounded label values: any other method (even one rejected before auth) is "other".
+COUNTED_OPS = {"GET": "get", "HEAD": "head", "PUT": "put", "DELETE": "delete"}
+OTHER_OP = "other"
 STATUS_OK = 200
 STATUS_SERVER_ERROR_FLOOR = 500
+STATUS_CLASS_DIVISOR = 100
+
+
+def host_port(url: str) -> str:
+    """Prometheus targets are host:port; an advertised URL may carry a scheme."""
+    return urlsplit(url).netloc if "://" in url else url
 
 
 def create_coordinator_app(
@@ -39,13 +57,17 @@ def create_coordinator_app(
         registry = ReplicaRegistry(
             HashRing(settings.vnodes), settings.dead_after_s, settings.max_lag
         )
+    metrics_registry = CollectorRegistry()
+    metrics = CoordinatorMetrics(metrics_registry)
     own_client = None
     backend: Backend = LocalBackend()
     weak = False
     if settings.mode == "sharded":
         if client is None:
             client = own_client = internal_client(settings)
-        backend = ReplicatedBackend(registry, client, settings.w, settings.r)
+        backend = ReplicatedBackend(
+            registry, client, settings.w, settings.r, metrics.read_fallbacks
+        )
         weak = settings.r + settings.w <= settings.n
         if weak:
             log.warning(
@@ -62,8 +84,29 @@ def create_coordinator_app(
             await own_client.aclose()
 
     app = FastAPI(lifespan=lifespan)
+    if settings.jwt_public_key:
+        # Added first, so trace and metrics wrap it: a 401/403 still gets a trace id and a count.
+        install_auth_middleware(app, load_public_key(settings.jwt_public_key))
+    install_trace_middleware(app, "kv.coordinator")
     app.state.registry = registry
     app.state.backend = backend
+    app.state.metrics_registry = metrics_registry
+    metrics_registry.register(RegistryCollector(registry))
+
+    @app.middleware("http")
+    async def count_requests(request: Request, call_next):
+        started = time.perf_counter()
+        status = STATUS_SERVER_ERROR_FLOOR
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            # By path, not route: a request rejected before routing (401/403) still counts.
+            if ITEM_PATH_RE.match(request.url.path):
+                op = COUNTED_OPS.get(request.method, OTHER_OP)
+                metrics.requests.labels(op, f"{status // STATUS_CLASS_DIVISOR}xx").inc()
+                metrics.duration.labels(op).observe(time.perf_counter() - started)
 
     if weak:
 
@@ -77,6 +120,7 @@ def create_coordinator_app(
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
         if exc.status >= STATUS_SERVER_ERROR_FLOOR:
+            metrics.upstream_errors.labels(exc.body["error"]).inc()
             log.warning(
                 "%s %s -> %d %s cause=%s",
                 request.method,
@@ -107,6 +151,10 @@ def create_coordinator_app(
         if (sk is None) != (table.sort_key is None):
             raise bad_request("sk is required if and only if the table has a sort_key")
         return sk
+
+    def set_etag(response: Response, hlc: int | None) -> None:
+        if hlc is not None:
+            response.headers[ETAG_HEADER] = f'"{hlc}"'
 
     @app.post("/tables", response_model=TableDef, response_model_exclude_none=True)
     def create_table(table: TableDef, response: Response):
@@ -143,14 +191,21 @@ def create_coordinator_app(
             if attr in body and body[attr] != value:
                 raise bad_request(f"{attr} in body must be the string {value!r} from the path")
         item = {**body, **keys}
-        response.status_code = 201 if await backend.put(table, pk, sk, item) else 200
+        created, hlc = await backend.put(table, pk, sk, item)
+        response.status_code = 201 if created else 200
+        set_etag(response, hlc)
         return item
 
     @app.get(ITEM_PATH)
-    async def get_item(table: str, pk: str, sk: str | None = None):
-        item = await backend.get(table, pk, sort_key_of(table_of(table), pk, sk))
-        if item is None:
+    async def get_item(table: str, pk: str, response: Response, sk: str | None = None):
+        found = await backend.get(table, pk, sort_key_of(table_of(table), pk, sk))
+        if found is None:
             raise ApiError(404, "not_found")
+        item, hlc = found
+        set_etag(response, hlc)
+        if hlc is not None:
+            written_at = datetime.fromtimestamp(physical_ms(hlc) / MS_PER_S, UTC)
+            response.headers[WRITTEN_AT_HEADER] = written_at.isoformat(timespec="milliseconds")
         return item
 
     @app.head(ITEM_PATH)
@@ -159,8 +214,8 @@ def create_coordinator_app(
         return Response(status_code=200 if found else 404)
 
     @app.delete(ITEM_PATH, status_code=204)
-    async def delete_item(table: str, pk: str, sk: str | None = None):
-        await backend.delete(table, pk, sort_key_of(table_of(table), pk, sk))
+    async def delete_item(table: str, pk: str, response: Response, sk: str | None = None):
+        set_etag(response, await backend.delete(table, pk, sort_key_of(table_of(table), pk, sk)))
 
     @app.post("/shards")
     def heartbeat(hb: ReplicaHeartbeat, response: Response) -> ShardView:
@@ -186,5 +241,34 @@ def create_coordinator_app(
             "w": settings.w,
             "r": settings.r,
         }
+
+    @app.get("/metrics")
+    def prometheus_metrics():
+        return metrics_response(metrics_registry)
+
+    @app.get("/sd/targets")
+    def sd_targets():
+        groups = []
+        if settings.advertise_url:
+            groups.append(
+                {
+                    "targets": [host_port(settings.advertise_url)],
+                    "labels": {"role": ROLE_COORDINATOR},
+                }
+            )
+        for shard in registry.views():
+            groups.extend(
+                {
+                    "targets": [host_port(replica.url)],
+                    "labels": {
+                        "role": replica.role,
+                        "shard": shard.shard_id,
+                        "replica": replica.replica_id,
+                    },
+                }
+                for replica in shard.replicas
+                if replica.alive
+            )
+        return groups
 
     return app
