@@ -1,17 +1,16 @@
-# Spec Delta: replication
+# replication Specification
 
 ## Purpose
-
 Робить кожен шард replica set з 3 реплік: лідер пише лог, фоловери його застосовують, читання йдуть кворумом.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Replica set
 Кожен шард SHALL складатися з 3 реплік: `shard-1-r1` (лідер), `shard-1-r2`, `shard-1-r3`; так само `shard-2-*`. Роль задає env: `KV_ROLE=shard`, `KV_SHARD_ID`, `KV_REPLICA_ID`, `KV_REPLICA_ROLE=leader|follower`. Кільце SHALL лишатися над `shard_id`, позиції ключів не змінюються проти M2. Registry SHALL мати вигляд `shard_id → {replica_id → url, role, incarnation, last_seen}`.
 
 #### Scenario: Registration
 - **GIVEN** працює coordinator
-- **WHEN** репліка шле heartbeat `{shard_id, replica_id, url, role, incarnation, last_offset, last_ts}`
+- **WHEN** репліка шле heartbeat `{shard_id, replica_id, url, role, incarnation, last_offset, last_ts, follower_acks?}` (`follower_acks` лише від лідера)
 - **THEN** coordinator оновлює `last_seen` і у відповіді повертає склад replica set цього шарда, тож лідер знає фоловерів, а фоловер — лідера
 
 ### Requirement: Append-only log
@@ -113,7 +112,7 @@ Coordinator SHALL обирати R живих реплік шарда по ко�
 - **THEN** відповідь має `X-Kv-Quorum: weak`
 
 ### Requirement: Liveness and lag
-Репліка SHALL слати heartbeat кожні 2 с; coordinator вважає її мертвою, якщо `now − last_seen > 6 с`. Новий `incarnation` (UUID процесу) означає рестарт. Мертві репліки SHALL NOT потрапляти у вибір для читання і запису. 
+Репліка SHALL слати heartbeat кожні 2 с; coordinator вважає її мертвою, якщо `now − last_seen > 6 с`. Новий `incarnation` (UUID процесу) означає рестарт. Мертві репліки SHALL NOT потрапляти у вибір для читання і запису.
 
 #### Scenario: Dead replica
 - **GIVEN** репліка не слала heartbeat понад 6 с
@@ -121,10 +120,28 @@ Coordinator SHALL обирати R живих реплік шарда по ко�
 - **THEN** вона не вибирається, `alive=false` у `GET /shards`
 
 ### Requirement: Replication lag
-Для кожного фоловера coordinator SHALL рахувати `lag_records = last_offset лідера − last_offset фоловера` і `lag_seconds = last_ts лідера − last_ts фоловера` (0, якщо offset рівні); обидва видно в `GET /shards`. Якщо `lag_records > KV_MAX_LAG` (100), фоловер SHALL NOT отримувати читань, доки не дожене; push-записи він отримує далі.
+Лідер SHALL передавати в heartbeat `follower_acks` `{replica_id: {offset, ts}}`: до якого запису кожен фоловер підтвердив. Для кожного фоловера coordinator SHALL рахувати `lag_records = last_offset лідера − max(ack лідера, власний last_offset фоловера)` і `lag_seconds` як різницю `ts` тих самих записів (0, якщо offset рівні); lag лідера завжди 0. Обидва значення видно в `GET /shards`.
+
+#### Scenario: Healthy replicas under load
+- **GIVEN** запис ~58 с⁻¹ на шард і heartbeat, зняті в різні моменти
+- **WHEN** coordinator рахує lag за `follower_acks` лідера
+- **THEN** здорові репліки мають малий lag і не виключаються з читань
+
+#### Scenario: Restarted follower with a truncated log
+- **GIVEN** (після рестарту фоловера з новим `incarnation` його ack недовірений, доки власний `last_offset` не досягне ack лідера) фоловер перезапущений і його `last_offset` менший за старий ack лідера
+- **WHEN** coordinator рахує lag
+- **THEN** старий ack не береться до уваги, lag рахується від власного `last_offset` фоловера
+
+### Requirement: Lag fallback and read filter
+Якщо лідер мертвий або `follower_acks` немає, coordinator SHALL порівнювати з найбільшим offset серед живих реплік. Якщо `lag_records > KV_MAX_LAG` (100), фоловер SHALL NOT отримувати читань, доки не дожене; push-записи він отримує далі. Якщо невідсталих живих реплік менше за R, набір SHALL добиратись відсталими, спершу найменш відсталими.
 
 #### Scenario: Stuck follower
 - **GIVEN** фоловер живий (heartbeat іде), але відстав на більш ніж 100 записів
-- **WHEN** coordinator обирає репліки для читання
+- **WHEN** coordinator обирає репліки для читання, а невідсталих живих реплік не менше R
 - **THEN** цей фоловер пропускається
 - **AND** коли він дожене, читання повертаються на нього автоматично
+
+#### Scenario: Read set is topped up
+- **GIVEN** невідсталих живих реплік менше за R
+- **WHEN** coordinator обирає репліки для читання
+- **THEN** набір добирається відсталими, спершу найменш відсталими, і читання не дає 503
