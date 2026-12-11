@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import pytest
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from kv.coordinator.app import create_coordinator_app
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import RING_KEY_SEPARATOR
+from kv.hlc import physical_ms
 from kv.ring import HashRing
 from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
 from kv.shard.app import create_shard_app
@@ -55,6 +57,10 @@ CREATED, OK, NO_CONTENT = 201, 200, 204
 BAD_REQUEST, NOT_FOUND, UNAVAILABLE = 400, 404, 503
 WEAK_HEADER = "X-Kv-Quorum"
 WEAK = "weak"
+ETAG = "ETag"
+WRITTEN_AT = "X-Kv-Written-At"
+MS_PER_S = 1000
+WRITTEN_AT_TOLERANCE_S = 60
 
 
 class FakeClock:
@@ -185,6 +191,20 @@ async def test_put_then_get_quorum(cluster):
     assert (await cluster.get(item_url())).status_code == NOT_FOUND
     assert (await cluster.head(item_url())).status_code == NOT_FOUND
     assert (await cluster.delete(item_url())).status_code == NO_CONTENT
+
+
+async def test_versions_exposed_as_headers(cluster):
+    created = await cluster.put(item_url(), json=ITEM_V1)
+    updated = await cluster.put(item_url(), json=ITEM_V2)
+    version = int(updated.headers[ETAG].strip('"'))
+    assert version > int(created.headers[ETAG].strip('"'))
+    read = await cluster.get(item_url())
+    written_at = datetime.fromisoformat(read.headers[WRITTEN_AT])
+    assert written_at.utcoffset() == timedelta(0)
+    assert written_at.timestamp() == pytest.approx(physical_ms(version) / MS_PER_S, abs=1)
+    assert abs(written_at.timestamp() - time.time()) < WRITTEN_AT_TOLERANCE_S
+    deleted = await cluster.delete(item_url())
+    assert int(deleted.headers[ETAG].strip('"')) > version
 
 
 async def test_reads_spread_over_replicas(cluster):

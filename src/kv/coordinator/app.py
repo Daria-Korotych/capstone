@@ -1,6 +1,7 @@
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,6 +17,7 @@ from kv.coordinator.errors import ApiError
 from kv.coordinator.models import ReplicaHeartbeat, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
+from kv.hlc import physical_ms
 from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
 from kv.obs.metrics import CoordinatorMetrics, RegistryCollector, metrics_response
@@ -28,6 +30,9 @@ ITEM_PATH = "/tables/{table}/items/{pk:path}"
 QUORUM_HEADER = "X-Kv-Quorum"
 WEAK_QUORUM = "weak"
 STATUS_CREATED = 201
+ETAG_HEADER = "ETag"
+WRITTEN_AT_HEADER = "X-Kv-Written-At"
+MS_PER_S = 1000
 # Bounded label values: any other method (even one rejected before auth) is "other".
 COUNTED_OPS = {"GET": "get", "HEAD": "head", "PUT": "put", "DELETE": "delete"}
 OTHER_OP = "other"
@@ -147,6 +152,10 @@ def create_coordinator_app(
             raise bad_request("sk is required if and only if the table has a sort_key")
         return sk
 
+    def set_etag(response: Response, hlc: int | None) -> None:
+        if hlc is not None:
+            response.headers[ETAG_HEADER] = f'"{hlc}"'
+
     @app.post("/tables", response_model=TableDef, response_model_exclude_none=True)
     def create_table(table: TableDef, response: Response):
         try:
@@ -182,14 +191,20 @@ def create_coordinator_app(
             if attr in body and body[attr] != value:
                 raise bad_request(f"{attr} in body must be the string {value!r} from the path")
         item = {**body, **keys}
-        response.status_code = 201 if await backend.put(table, pk, sk, item) else 200
+        created, hlc = await backend.put(table, pk, sk, item)
+        response.status_code = 201 if created else 200
+        set_etag(response, hlc)
         return item
 
     @app.get(ITEM_PATH)
-    async def get_item(table: str, pk: str, sk: str | None = None):
-        item = await backend.get(table, pk, sort_key_of(table_of(table), pk, sk))
-        if item is None:
+    async def get_item(table: str, pk: str, response: Response, sk: str | None = None):
+        found = await backend.get(table, pk, sort_key_of(table_of(table), pk, sk))
+        if found is None:
             raise ApiError(404, "not_found")
+        item, hlc = found
+        if hlc is not None:
+            written_at = datetime.fromtimestamp(physical_ms(hlc) / MS_PER_S, UTC)
+            response.headers[WRITTEN_AT_HEADER] = written_at.isoformat(timespec="milliseconds")
         return item
 
     @app.head(ITEM_PATH)
@@ -198,8 +213,8 @@ def create_coordinator_app(
         return Response(status_code=200 if found else 404)
 
     @app.delete(ITEM_PATH, status_code=204)
-    async def delete_item(table: str, pk: str, sk: str | None = None):
-        await backend.delete(table, pk, sort_key_of(table_of(table), pk, sk))
+    async def delete_item(table: str, pk: str, response: Response, sk: str | None = None):
+        set_etag(response, await backend.delete(table, pk, sort_key_of(table_of(table), pk, sk)))
 
     @app.post("/shards")
     def heartbeat(hb: ReplicaHeartbeat, response: Response) -> ShardView:

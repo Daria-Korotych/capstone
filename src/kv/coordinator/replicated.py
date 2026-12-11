@@ -22,6 +22,7 @@ STATUS_CREATED = 201
 STATUS_NOT_FOUND = 404
 STATUS_NOT_LEADER = 409
 STATUS_UNAVAILABLE = 503
+ETAG_HEADER = "ETag"
 STATUS_ERROR_FLOOR = 400  # any other 4xx/5xx means the internal contract is broken
 
 
@@ -51,18 +52,26 @@ class ReplicatedBackend:
         # Strong references: repairs outlive the request and must not be garbage-collected.
         self._repairs: set[asyncio.Task] = set()
 
-    async def put(self, table: str, pk: str, sk: str | None, item: dict) -> bool:
-        return (await self._write("PUT", table, pk, sk, json=item)).status_code == STATUS_CREATED
+    async def put(self, table: str, pk: str, sk: str | None, item: dict) -> tuple[bool, int | None]:
+        response = await self._write("PUT", table, pk, sk, json=item)
+        return response.status_code == STATUS_CREATED, self._version(response)
 
-    async def delete(self, table: str, pk: str, sk: str | None) -> None:
-        await self._write("DELETE", table, pk, sk)
+    async def delete(self, table: str, pk: str, sk: str | None) -> int | None:
+        return self._version(await self._write("DELETE", table, pk, sk))
 
-    async def get(self, table: str, pk: str, sk: str | None) -> dict | None:
+    async def get(self, table: str, pk: str, sk: str | None) -> tuple[dict, int | None] | None:
         winner = await self._read(table, pk, sk)
-        return None if winner is None or winner["op"] == "delete" else winner["item"]
+        if winner is None or winner["op"] == "delete":
+            return None
+        return winner["item"], Entry.from_json(winner).hlc
 
     async def exists(self, table: str, pk: str, sk: str | None) -> bool:
         return await self.get(table, pk, sk) is not None
+
+    @staticmethod
+    def _version(response: httpx.Response) -> int | None:
+        etag = response.headers.get(ETAG_HEADER)
+        return None if etag is None else int(etag.strip('"'))
 
     async def drain(self) -> None:
         await asyncio.gather(*self._repairs)

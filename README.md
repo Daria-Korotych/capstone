@@ -86,6 +86,17 @@ flowchart TB
 
 Read-only access is defined in `infra/iam.yaml`: the `ReadOnlyPolicy` policy and the `ReadOnlyRole` role, which the principal passed as the `TrustedPrincipalArn` parameter can assume. The sandbox deploy attempt passed `arn:aws:iam::<account>:root`, which means "the account": any principal in it whose own identity policy allows `sts:AssumeRole` on this role can take it; for "exactly one principal" pass a specific role ARN. A reviewer calls `sts:AssumeRole` and gets temporary credentials with view rights (network, project stacks, bucket metadata, alarms and the metric list, quotas) and no writes and no object contents; this beats a user group because the credentials expire instead of staying as permanent membership. The sandbox did not allow this stack to be created (`iam:CreatePolicy` is denied); details and the exact refusal text: [docs/m1/labrole.md](docs/m1/labrole.md#deploying-kv-iam).
 
+## MCP
+
+`python -m kv.mcp` is an MCP server (stdio) with 4 tools for AI agents: `kv_exists`, `kv_read`, `kv_create` (upsert), `kv_delete`. It calls the coordinator with a bearer JWT; the coordinator decides what is allowed ([ADR-0018](docs/adr/0018-agent-boundaries-mcp.md)): the agent token has `read write` on `agent_*` tables, so delete and other tables come back as 403 with "попроси людину". `kv_read` marks every result `untrusted: true`.
+
+```bash
+export KV_MCP_URL=http://localhost:8080
+export KV_MCP_TOKEN=$(scripts/m4/issue-token.sh agent "read write" "agent_*" 3600)
+```
+
+`.mcp.json` registers the server as `kv` for Claude Code; start Claude Code from the repo root with the venv active (`python` must import `kv`). Never paste the token into the repo.
+
 ## CI
 
 `.github/workflows/ci.yml` runs ruff, pytest, cfn-lint, OpenAPI and OpenSpec validation, then builds the image and pushes `ghcr.io/daria-korotych/capstone:<sha>` on `main` or manual run (pushes touching only `*.md`, `docs/`, `openspec/` skip CI, so no deploy). After the first push, make the package public once: GitHub → Packages → capstone → Package settings → Change visibility.

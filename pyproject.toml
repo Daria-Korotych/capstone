@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi",
     "httpx",
+    "mcp",
     "prometheus_client",
     "pydantic>=2",
     "pyjwt[crypto]>=2.10",
