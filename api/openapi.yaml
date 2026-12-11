@@ -5,7 +5,7 @@ info:
   description: >-
     Coordinator API of a light DynamoDB-like key-value store (milestones 2 and 3).
     Tables have a partition key and an optional sort key. Key values are strings.
-    Each shard is a replica set of 3 replicas (leader + followers) with configurable quorum W/R set by coordinator env only. Out of scope: automatic failover, retries, rebalancing, authentication, scans by sort key range.
+    Each shard is a replica set of 3 replicas (leader + followers) with configurable quorum W/R set by coordinator env only. /tables/* requires a JWT bearer token with scopes (milestone 4). Out of scope: automatic failover, retries, rebalancing, scans by sort key range.
 servers:
   - url: http://localhost:8080
     description: Coordinator
@@ -14,11 +14,16 @@ tags:
   - name: items
   - name: shards
   - name: health
+  - name: observability
 paths:
   /tables:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
     post:
       tags: [tables]
       operationId: createTable
+      security:
+        - bearerAuth: []
       summary: Register a table definition
       requestBody:
         required: true
@@ -27,14 +32,24 @@ paths:
             schema:
               $ref: '#/components/schemas/TableDefinition'
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '201':
           description: Table created
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TableDefinition'
         '200':
           description: Identical table already exists
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
@@ -43,6 +58,9 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           description: Table exists with different keys
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
@@ -50,10 +68,19 @@ paths:
     get:
       tags: [tables]
       operationId: listTables
+      security:
+        - bearerAuth: []
       summary: List tables
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '200':
           description: All tables
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
@@ -62,14 +89,24 @@ paths:
                   $ref: '#/components/schemas/TableDefinition'
   /tables/{table}:
     parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
       - $ref: '#/components/parameters/Table'
     get:
       tags: [tables]
       operationId: getTable
+      security:
+        - bearerAuth: []
       summary: Get a table definition
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '200':
           description: Table definition
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
@@ -78,12 +115,15 @@ paths:
           $ref: '#/components/responses/NotFound'
   /tables/{table}/items/{pk}:
     parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
       - $ref: '#/components/parameters/Table'
       - $ref: '#/components/parameters/PartitionKey'
       - $ref: '#/components/parameters/SortKey'
     put:
       tags: [items]
       operationId: putItem
+      security:
+        - bearerAuth: []
       summary: Create or replace an item (CREATE)
       description: >-
         Stores the body as the item addressed by the path (pk, and sk if the table has a sort_key).
@@ -95,14 +135,26 @@ paths:
             schema:
               $ref: '#/components/schemas/Item'
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '201':
           description: New item stored
           headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+            ETag:
+              $ref: '#/components/headers/ETag'
             X-Kv-Quorum:
               $ref: '#/components/headers/XKvQuorum'
         '200':
           description: Existing item replaced
           headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+            ETag:
+              $ref: '#/components/headers/ETag'
             X-Kv-Quorum:
               $ref: '#/components/headers/XKvQuorum'
         '400':
@@ -116,11 +168,23 @@ paths:
     get:
       tags: [items]
       operationId: getItem
+      security:
+        - bearerAuth: []
       summary: Read an item (READ)
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '200':
           description: The item
           headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+            ETag:
+              $ref: '#/components/headers/ETag'
+            X-Kv-Written-At:
+              $ref: '#/components/headers/XKvWrittenAt'
             X-Kv-Quorum:
               $ref: '#/components/headers/XKvQuorum'
           content:
@@ -138,29 +202,59 @@ paths:
     head:
       tags: [items]
       operationId: itemExists
+      security:
+        - bearerAuth: []
       summary: Check that an item exists (EXISTS)
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '200':
           description: Item exists
           headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
             X-Kv-Quorum:
               $ref: '#/components/headers/XKvQuorum'
         '400':
           description: sk does not match the table definition
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
         '404':
           description: Table or item not found
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
         '502':
           description: A shard is unreachable
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
         '503':
           description: No shard available, or read quorum not reached (read_quorum_not_reached)
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
     delete:
       tags: [items]
       operationId: deleteItem
+      security:
+        - bearerAuth: []
       summary: Delete an item (DELETE, idempotent)
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '204':
           description: Item deleted (tombstone written) or it did not exist
           headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+            ETag:
+              $ref: '#/components/headers/ETag'
             X-Kv-Quorum:
               $ref: '#/components/headers/XKvQuorum'
         '400':
@@ -172,6 +266,8 @@ paths:
         '503':
           $ref: '#/components/responses/WriteUnavailable'
   /shards:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
     post:
       tags: [shards]
       operationId: registerShard
@@ -188,12 +284,18 @@ paths:
       responses:
         '201':
           description: New replica registered
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ShardView'
         '200':
           description: Known replica re-registered or its url updated
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
@@ -207,6 +309,9 @@ paths:
       responses:
         '200':
           description: Registered shards
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
@@ -214,6 +319,8 @@ paths:
                 items:
                   $ref: '#/components/schemas/ShardView'
   /shards/{id}:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
     delete:
       tags: [shards]
       operationId: deleteShard
@@ -228,7 +335,12 @@ paths:
       responses:
         '204':
           description: Shard removed
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
   /health:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
     get:
       tags: [health]
       operationId: getHealth
@@ -236,12 +348,69 @@ paths:
       responses:
         '200':
           description: Coordinator is up
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+
+  /metrics:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
+    get:
+      tags: [observability]
+      operationId: getMetrics
+      summary: Prometheus metrics of this process (no authentication)
+      responses:
+        '200':
+          description: Metrics in the Prometheus text format
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+          content:
+            text/plain:
+              schema:
+                type: string
+  /sd/targets:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
+    get:
+      tags: [observability]
+      operationId: getServiceDiscoveryTargets
+      summary: Prometheus http_sd_config targets (no authentication)
+      description: >-
+        The coordinator and every live replica from the registry. Prometheus polls it every 30 s.
+      responses:
+        '200':
+          description: Scrape targets
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SdTarget'
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Ed25519 (EdDSA) JWT, iss kv-operator, aud kv-coordinator, scope read/write/delete/admin, tables glob patterns.
+        Not required for /health, /metrics, /sd/targets, /shards.
   parameters:
+    XTraceIdRequest:
+      name: X-Trace-Id
+      in: header
+      required: false
+      description: Trace ID to propagate; generated when absent.
+      schema:
+        type: string
     Table:
       name: table
       in: path
@@ -265,26 +434,56 @@ components:
         type: string
         minLength: 1
   responses:
+    Unauthorized:
+      description: Missing, malformed, expired or wrongly signed token, or wrong aud/iss.
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UnauthorizedError'
+    Forbidden:
+      description: The token lacks the required scope, or the table does not match its tables patterns.
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ForbiddenError'
     BadRequest:
       description: Invalid request
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
       description: Table or item not found
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     BadGateway:
       description: The shard owning the key is unreachable
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ShardError'
     Unavailable:
       description: No shard available
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
       content:
         application/json:
           schema:
@@ -294,17 +493,36 @@ components:
         No shard available, or the write cannot be completed. error is one of
         write_quorum_not_reached (outcome unknown, the write may still land; PUT is idempotent, retry is safe),
         leader_unavailable (carries shard), leader_recovering (leader catching up after start).
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     ReadUnavailable:
       description: No shard available, or fewer than R replicas answered (error read_quorum_not_reached).
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/XTraceId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
   headers:
+    XTraceId:
+      description: Trace ID of the request; taken from the request header or generated (uuid4 hex).
+      schema:
+        type: string
+    ETag:
+      description: Version of the item, the hybrid logical clock (hlc) as a string.
+      schema:
+        type: string
+    XKvWrittenAt:
+      description: ISO-8601 time from the physical part of the item's HLC (audit).
+      schema:
+        type: string
+        format: date-time
     XKvQuorum:
       description: >-
         Present with value weak when R + W <= N, i.e. reads may be stale. Absent otherwise.
@@ -450,6 +668,44 @@ components:
           type: string
         detail:
           type: string
+    UnauthorizedError:
+      type: object
+      required: [error, reason]
+      properties:
+        error:
+          type: string
+          enum: [unauthorized]
+        reason:
+          type: string
+    ForbiddenError:
+      type: object
+      required: [error, missing]
+      properties:
+        error:
+          type: string
+          enum: [forbidden]
+        missing:
+          type: string
+          description: Scope the token lacks, or the table pattern that did not match.
+    SdTarget:
+      type: object
+      required: [targets, labels]
+      properties:
+        targets:
+          type: array
+          items:
+            type: string
+            description: host:port
+        labels:
+          type: object
+          required: [role, shard, replica]
+          properties:
+            role:
+              type: string
+            shard:
+              type: string
+            replica:
+              type: string
     ShardError:
       type: object
       required: [error, shard]

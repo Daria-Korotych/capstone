@@ -1,0 +1,49 @@
+# Spec Delta: delivery
+
+## Purpose
+
+Доставка моніторингу: окремий стек, образ із CI, скрипти розгортання й перевірки, локальний compose.
+
+## ADDED Requirements
+
+### Requirement: Monitoring infrastructure is code
+Стек `kv-monitoring` (`infra/monitoring.yaml`) SHALL описувати 1 × `t3.small` у `PublicSubnet1` і імпортувати `kv-network` та outputs `kv-app` (окремий стек, ADR-0003: інша частота змін). SG SHALL відкривати порт 3000 лише для `OperatorCidr` і дозволяти monitoring SG → coordinator `8080` і shard SG `8081`. Ресурси SHALL мати теги `Project=capstone-kv`, `Environment`, `Milestone=m4`, `Owner`. Шаблон SHALL NOT містити секретів.
+
+#### Scenario: Template passes lint
+- **GIVEN** `infra/monitoring.yaml`
+- **WHEN** запущено `cfn-lint`
+- **THEN** помилок немає
+
+#### Scenario: Grafana is closed to the world
+- **GIVEN** задеплоєний стек
+- **WHEN** з довільної адреси поза `OperatorCidr` звернутися до `:3000`
+- **THEN** з'єднання не встановлюється
+
+### Requirement: Monitoring image from CI
+CI SHALL збирати образ `capstone-monitoring:<sha>` (Prometheus + Grafana з provisioning із `monitoring/`) або два образи; конфіг SHALL бути з repo, тег = SHA.
+
+#### Scenario: Image tag is the commit
+- **GIVEN** push у основну гілку
+- **WHEN** CI збирає образ
+- **THEN** тег образу = SHA коміту, а конфіг узято з `monitoring/`
+
+### Requirement: Monitoring scripts and local stack
+Repo SHALL мати `scripts/deploy-monitoring.sh <Owner>`, `scripts/verify-monitoring.sh` (Prometheus бачить 7 targets `up == 1`; Grafana відповідає; 3 правила алертів завантажені) і `scripts/m4/demo-alerts.sh [compose|aws]` (кожен з 3 алертів спрацьовує без вбудованих у код «поломок»). `docker-compose.yml` SHALL отримати `prometheus` і `grafana`.
+
+#### Scenario: Verify passes
+- **GIVEN** задеплоєні стеки
+- **WHEN** виконано `scripts/verify-monitoring.sh`
+- **THEN** 7 targets up, Grafana відповідає, 3 правила завантажені
+
+#### Scenario: Demo triggers every alert
+- **GIVEN** кластер
+- **WHEN** виконано `scripts/m4/demo-alerts.sh compose`
+- **THEN** `ReplicaDown`, `ReplicationLagHigh` і `HighP99` по черзі переходять у Firing і Resolved, виміряний час записано в `docs/m4/evidence/`
+
+### Requirement: Connection pool size is measured
+Розмір пулу `KV_HTTP_POOL_SIZE` SHALL бути перевірений за метриками M4 на тих самих інстансах: A t8 з пулом 20 / 40 / 128, порівняння throughput, p99 і CPU координатора на запит. Обраним SHALL бути найменший пул, що не дає conntrack-проблеми на t32; вибір і цифри SHALL бути в ADR-0016.
+
+#### Scenario: Pool choice has numbers
+- **GIVEN** прогони A t8 для 20, 40, 128
+- **WHEN** читач відкриває ADR-0016
+- **THEN** є таблиця throughput, p99, CPU на запит і обраний розмір з обґрунтуванням
