@@ -36,5 +36,7 @@ until curl -sf --max-time 3 "$URL/shards" | jq -e "$all_alive" >/dev/null 2>&1; 
   [ "$SECONDS" -lt "$deadline" ] || { echo "not all replicas alive ${READY_TIMEOUT_S}s after the coordinator restart" >&2; exit 1; }
   sleep "$POLL_INTERVAL_S"
 done
-curl -sf "$URL/health"
-echo
+health=$(curl -sf "$URL/health")
+echo "$health"
+jq -e --argjson w "$W" --argjson r "$R" '.w == $w and .r == $r' <<<"$health" >/dev/null \
+  || { echo "/health does not report W=$W R=$R" >&2; exit 1; }

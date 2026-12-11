@@ -41,7 +41,12 @@ done
 
 table_def=$(jq -cn --arg name "$table" '{name: $name, partition_key: "id"}')
 [ "$(status -X POST "$base/tables" -H 'content-type: application/json' -d "$table_def")" = 201 ] || fail "create table"
-[ "$(status -X PUT "$item_url" -H 'content-type: application/json' -d "$body")" = 201 ] || fail "put"
+# A fresh leader answers 503 leader_recovering until its next heartbeat tick.
+deadline=$((SECONDS + wait_timeout_s))
+until [ "$(status -X PUT "$item_url" -H 'content-type: application/json' -d "$body")" = 201 ]; do
+  [ "$SECONDS" -lt "$deadline" ] || fail "put did not return 201 within ${wait_timeout_s}s"
+  sleep "$poll_interval_s"
+done
 [ "$(status -I "$item_url")" = 200 ] || fail "head after put"
 [ "$(curl -sf "$item_url" | jq -cS .)" = "$(jq -cS . <<<"$expected")" ] || fail "get does not match"
 [ "$(status -X DELETE "$item_url")" = 204 ] || fail "delete"
@@ -56,6 +61,7 @@ case "$base" in
 esac
 if [ "$local_stack" = true ]; then
   # Stop a follower, write a key it will miss (W=2 still met), start it: it must catch up from the leader's log.
+  trap 'docker compose start "$restart_service" >/dev/null 2>&1 || true' EXIT
   docker compose stop "$restart_service" >/dev/null
   missed_key=""
   for i in $(seq "$max_key_probes"); do
@@ -65,6 +71,7 @@ if [ "$local_stack" = true ]; then
   done
   [ -n "$missed_key" ] || fail "no key landed on $restart_shard in $max_key_probes probes"
   docker compose start "$restart_service" >/dev/null
+  trap - EXIT
   deadline=$((SECONDS + catchup_timeout_s))
   until [ "$(status "$restart_replica_url/internal/items/$table/$missed_key")" = 200 ]; do
     [ "$SECONDS" -lt "$deadline" ] || fail "$restart_service did not catch up on $missed_key within ${catchup_timeout_s}s of restart"
