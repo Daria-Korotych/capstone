@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -9,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from kv.http import internal_client
+from kv.obs.logs import install_trace_middleware
 from kv.settings import Settings
 from kv.shard.follower import follower_tick
 from kv.shard.heartbeat import heartbeat_loop
@@ -17,6 +19,8 @@ from kv.shard.log import Entry, LogGapError, ReplicationLog
 from kv.shard.membership import Membership
 from kv.shard.replica import QuorumNotReached, Replica
 from kv.storage import VersionedStore
+
+log = logging.getLogger(__name__)
 
 ITEM_PATH = "/internal/items/{table}/{pk:path}"
 LOG_FILE = "log.jsonl"
@@ -113,6 +117,9 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
                 await replica.replicator.close()
 
     app = FastAPI(lifespan=lifespan)
+    install_trace_middleware(
+        app, __name__, {"shard": settings.shard_id, "replica": settings.replica_id}
+    )
     app.state.replica = replica
     app.state.membership = membership
     app.state.incarnation = incarnation
@@ -166,6 +173,14 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
 
     @app.post("/internal/replicate")
     async def replicate(body: ReplicateBody):
+        log.info(
+            "replicate",
+            extra={
+                "batch": len(body.entries),
+                "shard": settings.shard_id,
+                "replica": settings.replica_id,
+            },
+        )
         try:
             last = replica.apply_entries([e.to_entry() for e in body.entries])
         except LogGapError as gap:

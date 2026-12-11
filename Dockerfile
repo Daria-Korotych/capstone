@@ -7,4 +7,4 @@ RUN pip install --no-cache-dir . \
     && mkdir /data && chown kv /data
 USER kv
 ENV KV_PORT=8080
-CMD exec uvicorn kv.main:app --host 0.0.0.0 --port ${KV_PORT}
+CMD exec uvicorn kv.main:app --host 0.0.0.0 --port ${KV_PORT} --no-access-log

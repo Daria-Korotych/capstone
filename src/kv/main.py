@@ -5,11 +5,13 @@ from functools import cache
 from fastapi import FastAPI
 
 from kv.coordinator.app import create_coordinator_app
+from kv.obs.logs import configure_logging
 from kv.settings import load_settings
 from kv.shard.app import create_shard_app
 
 
 def build_app(env: Mapping[str, str] = os.environ) -> FastAPI:
+    configure_logging()
     settings = load_settings(env)
     return (
         create_coordinator_app(settings)

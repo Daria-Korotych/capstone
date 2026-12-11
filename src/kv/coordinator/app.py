@@ -14,6 +14,7 @@ from kv.coordinator.models import ReplicaHeartbeat, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
 from kv.http import internal_client
+from kv.obs.logs import install_trace_middleware
 from kv.ring import HashRing
 from kv.settings import Settings
 
@@ -62,6 +63,7 @@ def create_coordinator_app(
             await own_client.aclose()
 
     app = FastAPI(lifespan=lifespan)
+    install_trace_middleware(app, "kv.coordinator")
     app.state.registry = registry
     app.state.backend = backend
 
