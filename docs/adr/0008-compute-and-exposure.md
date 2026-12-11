@@ -59,5 +59,5 @@ M3: 7 × `t3.micro` (coordinator + 2 × 3 репліки), `r1`, `r2` у `kv-dev
 | shard | `8081/tcp` | shard SG (реплікація і catch-up між репліками) |
 | обидві | `22/tcp` | `OperatorCidr` |
 
-Внутрішній HTTP: один keep-alive пул на процес, `KV_HTTP_POOL_SIZE=128`, і sysctl `nf_conntrack_max=131072` на кожному інстансі. Причина: баг 2 бенчмарку (A t32: зависання і 16 803 × 503 `ConnectTimeout`): пул у 20 закривав і відкривав з'єднання, таблиця conntrack (7 680) переповнювалась, SYN відкидались. Після виправлення drop-ів 0, пік conntrack 213 (було 33 645). Деталі: [docs/m3/benchmark.md](../m3/benchmark.md). M4: пул зменшено до 40 — найменший без churn на A t32, швидкість та сама ([ADR-0016](0016-observability-stack.md)).
+Внутрішній HTTP: один keep-alive пул на процес, `KV_HTTP_POOL_SIZE=128`, і sysctl `nf_conntrack_max=131072` на кожному інстансі. Причина: баг 2 бенчмарку (A t32: зависання і 16 803 × 503 `ConnectTimeout`): пул у 20 закривав і відкривав з'єднання, таблиця conntrack (7 680) переповнювалась, SYN відкидались. Після виправлення drop-ів 0, пік conntrack 213 (було 33 645). Деталі: [docs/m3/benchmark.md](../m3/benchmark.md). M4: пул зменшено до 40 — найменший без churn на A t32; на t8 швидкість та сама ([ADR-0016](0016-observability-stack.md)).
 

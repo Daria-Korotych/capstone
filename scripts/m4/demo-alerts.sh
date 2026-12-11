@@ -39,6 +39,7 @@ ready_timeout_s=60
 down_budget_s=41    # heartbeat -> dead 6 + scrape 5 + eval 10 + for 15 s rounded up to the next 10 s eval (20)
 lag_threads=8
 p99_threads=32
+prepare_threads=8
 demo_records=5000
 demo_operations=100000000
 load_workload=m2-a
@@ -77,7 +78,7 @@ if [ "$mode" = compose ]; then
     local network
     network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' \
       "$(docker compose ps -q coordinator)")
-    docker run --rm --network "$network" "$ycsb_image" -load -P "/workloads/$load_workload" -threads 8 \
+    docker run --rm --network "$network" "$ycsb_image" -load -P "/workloads/$load_workload" -threads "$prepare_threads" \
       -p recordcount="$demo_records" -p kv.url=http://coordinator:8080 -p kv.token="$token" 2>/dev/null \
       | grep -E '^\[OVERALL\], (RunTime|Throughput)' || true
   }
@@ -110,12 +111,13 @@ else
     || fail "$bench_host with $ycsb_image not found: run KEEP_STACK=1 scripts/run-bench.sh $owner first"
   # YCSB echoes its command line, token included, to stderr only.
   load_start() { # <threads>
+    load_stop    # a container left by a crashed run would make "docker run --name" fail silently
     ec2_ssh "$bench_host" docker run -d --rm --name "$load_name" "$ycsb_image" -t -P "/workloads/$load_workload" \
       -threads "$1" -p recordcount="$demo_records" -p operationcount="$demo_operations" \
       -p kv.url="$kv_url" -p kv.token="$token" >/dev/null 2>&1
   }
   load_prepare() {
-    ec2_ssh "$bench_host" docker run --rm "$ycsb_image" -load -P "/workloads/$load_workload" -threads 8 \
+    ec2_ssh "$bench_host" docker run --rm "$ycsb_image" -load -P "/workloads/$load_workload" -threads "$prepare_threads" \
       -p recordcount="$demo_records" -p kv.url="$kv_url" -p kv.token="$token" 2>/dev/null \
       | grep -E '^\[OVERALL\], (RunTime|Throughput)' || true
   }

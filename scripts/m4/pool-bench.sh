@@ -5,7 +5,7 @@
 # by the coordinator's own kv_requests_total increase. Per pool size, after t32: kernel "table full" count on every host
 # and the coordinator's TCP states towards the replicas (TIME_WAIT is what fills conntrack).
 # Optional env: POOL_SIZES (space-separated), OPERATION_COUNT, EVIDENCE_DIR.
-# On exit KV_HTTP_POOL_SIZE is removed from /etc/kv.env, so the coordinator runs with the image default.
+# On exit KV_HTTP_POOL_SIZE is removed from /etc/kv.env, so the coordinator returns to the image default.
 set -euo pipefail
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$DIR/../env.sh"
@@ -27,6 +27,8 @@ READY_TIMEOUT_S=60
 POLL_INTERVAL_S=2
 RUN_TIMEOUT_S=1200
 TOKEN_TTL_S=7200
+BENCH_SCOPES="read write admin"
+ALL_TABLES="*"
 REPLICA_PORT_HEX=1F91                       # 8081 in /proc/net/tcp
 TCP_ESTABLISHED=01
 TCP_TIME_WAIT=06
@@ -46,7 +48,7 @@ app_output() {
 }
 URL=$(app_output CoordinatorUrl)
 KV_URL="http://$(app_output CoordinatorPrivateIp):$PORT"
-TOKEN=$("$DIR/issue-token.sh" bench "read write admin" "*" "$TOKEN_TTL_S")
+TOKEN=$("$DIR/issue-token.sh" bench "$BENCH_SCOPES" "$ALL_TABLES" "$TOKEN_TTL_S")
 
 # Empty value: drop the line, so the image default applies.
 set_pool() { # <size | "">
