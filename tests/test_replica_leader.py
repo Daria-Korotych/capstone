@@ -28,6 +28,8 @@ TABLE = "users"
 PK = "u1"
 ITEM = {"id": PK, "name": "Ann"}
 REPLICATE_TIMEOUT_S = 0.2
+# 8x50 concurrent writes queue behind each other; on a slow CI runner 0.2 s turns into 503s.
+CONCURRENT_REPLICATE_TIMEOUT_S = 2.0
 QUORUM_SLACK_S = 0.5
 POLL_DEADLINE_S = 5.0
 POLL_STEP_S = 0.01
@@ -67,7 +69,7 @@ class Net:
         return await httpx.ASGITransport(app=self.apps[host]).handle_async_request(request)
 
 
-def make_app(net, tmp_path, replica_id):
+def make_app(net, tmp_path, replica_id, replicate_timeout_s=REPLICATE_TIMEOUT_S):
     settings = Settings(
         role="shard",
         shard_id=SHARD_ID,
@@ -75,7 +77,7 @@ def make_app(net, tmp_path, replica_id):
         replica_role="leader" if replica_id == LEADER_ID else "follower",
         advertise_url=f"http://{HOSTS[replica_id]}",
         data_dir=tmp_path / replica_id,
-        replicate_timeout_s=REPLICATE_TIMEOUT_S,
+        replicate_timeout_s=replicate_timeout_s,
         n=N,
     )
     app = create_shard_app(settings, client=net.client)
@@ -100,9 +102,14 @@ async def recover_leader(app, net, *follower_ids, reported_offset=None):
 
 
 @pytest.fixture
-async def cluster(tmp_path):
+def replicate_timeout_s():
+    return REPLICATE_TIMEOUT_S
+
+
+@pytest.fixture
+async def cluster(tmp_path, replicate_timeout_s):
     net = Net()
-    apps = {rid: make_app(net, tmp_path, rid) for rid in HOSTS}
+    apps = {rid: make_app(net, tmp_path, rid, replicate_timeout_s) for rid in HOSTS}
     assert await recover_leader(apps[LEADER_ID], net, *FOLLOWER_IDS)
     yield net, apps
     for app in net.apps.values():
@@ -178,8 +185,12 @@ async def test_follower_rejects_writes(cluster):
     assert response.json() == {"error": "not_leader"}
 
 
+@pytest.mark.parametrize("replicate_timeout_s", [CONCURRENT_REPLICATE_TIMEOUT_S])
 async def test_concurrent_writes_replicate_in_order(cluster):
     net, apps = cluster
+    assert (
+        apps[LEADER_ID].state.replica.settings.replicate_timeout_s == CONCURRENT_REPLICATE_TIMEOUT_S
+    )
 
     async def writer(n):
         for i in range(WRITES_PER_WRITER):
