@@ -20,6 +20,11 @@ Raw captured output; files are not edited after capture. Notes that correct them
 - [1-alert-rules.png](grafana/1-alert-rules.png): 3 provisioned rules, evaluated every 10 s; HighP99 Firing during a 32-thread load.
 - [2-dashboard-top.png](grafana/2-dashboard-top.png): panels 1–4 over 30 min with three t32 load windows.
 - [3-dashboard-bottom.png](grafana/3-dashboard-bottom.png): panels 3–6.
+- [4-demo-dashboard-top.png](grafana/4-demo-dashboard-top.png), [5-demo-dashboard-bottom.png](grafana/5-demo-dashboard-bottom.png): the AWS alert demo window, 15:45–16:00 CET (14:45–15:00 UTC). Shard-2 drops to 2 live replicas around 14:49:40–14:50:15 UTC (ReplicaDown); shard-1/r3 lag in records climbs to ~3000 from 14:51 to 14:52:30 UTC (ReplicationLagHigh); p99 of get and put sits at 400–500 ms from 14:52:40 to 14:55:30 UTC (HighP99). Panel 6 shows the 6 key series rising together from ~26k to ~50k during the data load, which confirms they overlap.
+- [6-history-replicadown.png](grafana/6-history-replicadown.png): Pending 14:49:53, Alerting 14:50:13, Normal 14:50:23 UTC; the kill was at 14:49:37, so 36 s to Alerting.
+- [9-history-lag.png](grafana/9-history-lag.png): Pending 14:51:16 (lag 5.02 s), Alerting 14:52:16 (lag 64.5 s), Normal 14:52:36 UTC; the partition started at 14:50:57.
+- [7-history-p99-get.png](grafana/7-history-p99-get.png), [8-history-p99-put.png](grafana/8-history-p99-put.png): the demo cycle Pending 14:52:40/50, Alerting 14:54:40/50, Normal 14:55:40 UTC; the later three cycles (15:00–15:24 UTC) are the pool benchmark's t32 runs, where HighP99 fired on its own.
+- Screenshot times are the operator's browser time, CET = UTC+1. Alert labels in 6 and 9 still show `role=coordinator, exported_role=follower`; `honor_labels: true` fixes that in git.
 - These screenshots predate the panel 4/5 axis fix; the dashboard in git no longer looks like this.
 - Panel 4 read 0–10000 %: the 5xx share was a flat 0, and with no soft max uPlot pads a flat-zero range to 0..100, which `percentunit` prints as 10000 %. Fixed: the share has its own left axis, min 0, soft max 1 % (2× SLO), so the 0.5 % line is in view; reasons and fallbacks are req/s on the right axis.
 - Panel 5 mixed seconds and records on one axis under the 5 s line. Fixed: seconds on the left (soft max 10 s), records on the right without the SLO line.
@@ -28,5 +33,4 @@ Raw captured output; files are not edited after capture. Notes that correct them
 
 ## Pending
 
-- Screenshots of the dashboard during each alert's demo window and of the alert History view: operator.
 - `mcp-demo.md`: MCP transcript in Claude Code (spec R8 demo, 4 steps): operator and controller.
