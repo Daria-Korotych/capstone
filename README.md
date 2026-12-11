@@ -2,7 +2,7 @@
 
 A light DynamoDB-like key-value store for Cloud Architectures 2026/27. A coordinator routes table/item requests to 2 shards via a consistent-hashing ring; each shard is 3 replicas with a leader log and W/R quorum (Python 3.12 + FastAPI, one Docker image).
 Runs on EC2 via CloudFormation in the AWS Academy sandbox; GitHub Actions does CI/CD.
-Docs: [architecture M3](docs/m3/architecture.md), [architecture M2](docs/m2/architecture.md), [API contract](api/openapi.yaml).
+Docs: [architecture M4](docs/m4/architecture.md), [runbook](docs/m4/runbook.md), [architecture M3](docs/m3/architecture.md), [architecture M2](docs/m2/architecture.md), [API contract](api/openapi.yaml).
 
 ## Prerequisites
 
@@ -10,17 +10,22 @@ Docs: [architecture M3](docs/m3/architecture.md), [architecture M2](docs/m2/arch
 2. AWS CLI v2 and `jq` on the PATH.
 3. Python virtualenv with the template tools: `python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'`. Run it in the repository root. Python 3.12 is required (macOS ships an older python3). The scripts call `.venv/bin/cfn-lint` and `.venv/bin/cfn-flip` directly.
 4. Region is `us-east-1`, set in `scripts/env.sh`; the scripts need no other configuration.
+5. JWT signing keys (once per laptop): `scripts/m4/make-keys.sh` writes `~/.config/kv/jwt-ed25519.pem` (private, outside the repo) and prints `KV_JWT_PUBLIC_KEY=...`. Export that line in every shell that runs compose or a deploy script. CI needs the same pair: GitHub variable `KV_JWT_PUBLIC_KEY`, secret `KV_JWT_PRIVATE_KEY`.
 
 A sandbox session lasts 3 hours, and project resources do not survive the end of a session: after End Lab and a new Start Lab, `kv-network` was gone (`docs/sandbox.md`, run 2026-11-12T20:25:23Z). Run the deploy below at the start of every session.
 
 ## Run locally
 
 ```sh
+export KV_JWT_PUBLIC_KEY=...             # line printed by scripts/m4/make-keys.sh
 docker compose up --build -d
-scripts/smoke.sh http://localhost:8080   # expect SMOKE OK
+scripts/smoke.sh http://localhost:8080   # expect SMOKE OK (also checks 401 without a token, 403 on a missing scope)
 scripts/m3/demo-failover.sh              # stale read with R=1, repaired with R=2
+scripts/m4/demo-alerts.sh compose        # each of the 3 alerts goes Firing, then Resolved (~6 min)
 .venv/bin/pytest -q                      # tests
 ```
+
+Grafana: http://localhost:3000 (anonymous Viewer, dashboard "KV cluster"); Prometheus: http://localhost:9090. `/tables/*` needs a token: `curl -H "Authorization: Bearer $(scripts/m4/issue-token.sh operator 'read write delete admin' '*' 3600)" ...`.
 
 Compose starts the coordinator and 6 replicas (2 shards × 3). Default quorum is W=2, R=2. Change it with `KV_W=.. KV_R=.. docker compose up -d --no-deps --force-recreate coordinator`; `scripts/m3/set-quorum.sh <Owner> <W> <R>` does the same on AWS (SSH, kv-app stack).
 
@@ -34,7 +39,9 @@ Compose starts the coordinator and 6 replicas (2 shards × 3). Default quorum is
 App stack `kv-app` (`infra/app.yaml`, 7 instances: coordinator + 6 replicas), either way:
 
 1. CI: `scripts/push-session-creds.sh`, then merge to `main` (deploys automatically) or run the "Deploy" workflow with an image SHA.
-2. Manual: `scripts/deploy-app.sh <Owner> <ImageTag>`
+2. Manual: `KV_JWT_PUBLIC_KEY=... scripts/deploy-app.sh <Owner> <ImageTag>`, then `scripts/deploy-monitoring.sh <Owner>` (stack `kv-monitoring`: Prometheus + Grafana on one `t3.small`, ports 3000/9090 open to your IP only; prints `GrafanaUrl`).
+
+Redeploy `kv-monitoring` after every `kv-app` deploy (new coordinator IP; CI does it). Teardown: delete `kv-monitoring` before `kv-app`.
 
 ## Verify
 
@@ -42,10 +49,15 @@ App stack `kv-app` (`infra/app.yaml`, 7 instances: coordinator + 6 replicas), ei
 scripts/verify-network.sh   # 11 checks, expect 11 PASS
 scripts/verify-app.sh       # app stack checks, expect all PASS
 scripts/m3/demo-failover.sh aws <Owner>   # same demo against kv-app
+scripts/verify-monitoring.sh # 7 targets up, Grafana healthy, 3 alert rules loaded
+scripts/m4/trace.sh <trace_id>            # one request's log lines from all 7 hosts
+scripts/m4/demo-alerts.sh aws <Owner>     # needs KEEP_STACK=1 scripts/run-bench.sh <Owner> first
 scripts/m1/verify-iam.sh    # lints infra/iam.yaml and checks it against the IAM policy simulator, expect all PASS
 ```
 
 ## Benchmark
+
+M4: `scripts/m4/pool-bench.sh <Owner>` (pool size 20 / 40 / 128 at t8 and t32); analysis in [ADR-0016](docs/adr/0016-observability-stack.md).
 
 M3: `scripts/m3/bench.sh` (needs a deployed `kv-app`; runs W2/R2 and the W/R comparison, collects conntrack counts); analysis: [docs/m3/benchmark.md](docs/m3/benchmark.md).
 
@@ -100,6 +112,16 @@ export KV_MCP_TOKEN=$(scripts/m4/issue-token.sh agent "read write" "agent_*" 360
 ## CI
 
 `.github/workflows/ci.yml` runs ruff, pytest, cfn-lint, OpenAPI and OpenSpec validation, then builds the image and pushes `ghcr.io/daria-korotych/capstone:<sha>` on `main` or manual run (pushes touching only `*.md`, `docs/`, `openspec/` skip CI, so no deploy). After the first push, make the package public once: GitHub → Packages → capstone → Package settings → Change visibility.
+
+## What changed in M4
+
+- Metrics on every process (`/metrics`), Prometheus + Grafana on a monitoring host, 6-panel dashboard, 3 alerts (`ReplicaDown`, `ReplicationLagHigh`, `HighP99`): [ADR-0014](docs/adr/0014-metrics-and-sli.md), [ADR-0016](docs/adr/0016-observability-stack.md), [runbook](docs/m4/runbook.md).
+- SLO: p99 ≤ 150 ms, ≥ 99.5 % success, lag ≤ 5 s: [ADR-0015](docs/adr/0015-slo.md). Failure detection ≤ ~41 s, measured 36 s on AWS: [evidence](docs/m4/evidence/).
+- JSON logs with a trace ID from coordinator to leader to followers; no values, raw keys or tokens in logs: [architecture](docs/m4/architecture.md).
+- Versions are HLC, conflicts resolve by LWW on `(hlc, replica_id)`: [ADR-0017](docs/adr/0017-hlc-and-lww.md).
+- `/tables/*` needs an Ed25519 JWT with scopes; MCP server with 4 tools, agent token without `delete`: [ADR-0018](docs/adr/0018-agent-boundaries-mcp.md). MCP demo transcript (`docs/m4/evidence/mcp-demo.md`) is pending.
+- Reads fall back to the next replica on a transport error; internal HTTP pool 40 instead of 128, measured: [ADR-0016](docs/adr/0016-observability-stack.md#розмір-пулу-зєднань-r9a).
+- AI critique and the three M3 items still open: [docs/m4/ai-critique.md](docs/m4/ai-critique.md). OpenSpec change: [openspec/changes/m4-observability-mcp](openspec/changes/m4-observability-mcp).
 
 ## What changed in M3
 

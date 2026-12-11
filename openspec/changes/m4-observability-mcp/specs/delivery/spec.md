@@ -47,3 +47,11 @@ Repo SHALL мати `scripts/deploy-monitoring.sh <Owner>`, `scripts/verify-moni
 - **GIVEN** прогони A t8 для 20, 40, 128
 - **WHEN** читач відкриває ADR-0016
 - **THEN** є таблиця throughput, p99, CPU на запит і обраний розмір з обґрунтуванням
+
+### Requirement: Milestone documents
+Repo SHALL мати `docs/m4/architecture.md` (діаграма, шлях запиту з trace ID, де відповідь на кожне контрольне питання), `docs/m4/runbook.md` (для кожного з 3 алертів: що означає, як підтвердити, як відновити), `docs/m4/ai-critique.md` і розділ README «що змінилось з M3». Вивід демо алертів і скріншоти Grafana SHALL лежати в `docs/m4/evidence/`.
+
+#### Scenario: Runbook covers every alert
+- **GIVEN** `docs/m4/runbook.md`
+- **WHEN** спрацьовує `ReplicaDown`, `ReplicationLagHigh` або `HighP99`
+- **THEN** у runbook є розділ цього алерту з кроками підтвердження й відновлення
