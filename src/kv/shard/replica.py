@@ -54,6 +54,7 @@ class Replica:
 
     def repair(self, entry: Entry) -> bool:
         """Read repair: update state only; the log stays a pure copy of the leader's."""
+        self.clock.observe(entry.hlc)
         return self.store.apply(entry)
 
     async def write(

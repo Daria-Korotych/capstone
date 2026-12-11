@@ -437,6 +437,9 @@ def test_sharded_mode_builds_its_own_client(tmp_path):
 LOW_HLC = 100
 HIGH_HLC = 200
 HIGH_OFFSET_LOW_HLC = 9
+REPLICA_ID_FOR_ENTRY = "x"
+NEW_NAME = "new"
+OLD_NAME = "old"
 
 
 async def test_read_winner_by_hlc(cluster):
@@ -444,12 +447,22 @@ async def test_read_winner_by_hlc(cluster):
     r1, r2, r3 = (cluster.replicas[replica_id(owner, s)].state.replica for s in REPLICA_SUFFIXES)
 
     def entry(offset, hlc, name):
-        return Entry(offset, "put", TABLE, PK, None, {"user_id": PK, "name": name}, 0.0, hlc, "x")
+        return Entry(
+            offset,
+            "put",
+            TABLE,
+            PK,
+            None,
+            {"user_id": PK, "name": name},
+            0.0,
+            hlc,
+            REPLICA_ID_FOR_ENTRY,
+        )
 
-    r1.store.apply(entry(1, HIGH_HLC, "new"))
-    r2.store.apply(entry(HIGH_OFFSET_LOW_HLC, LOW_HLC, "old"))
+    r1.store.apply(entry(1, HIGH_HLC, NEW_NAME))
+    r2.store.apply(entry(HIGH_OFFSET_LOW_HLC, LOW_HLC, OLD_NAME))
     await started(cluster, w=2, r=N)
-    assert (await cluster.get(item_url())).json()["name"] == "new"
+    assert (await cluster.get(item_url())).json()["name"] == NEW_NAME
     await cluster.drain()
     assert r2.store.get(TABLE, PK, None).hlc == HIGH_HLC
     assert r3.store.get(TABLE, PK, None).hlc == HIGH_HLC

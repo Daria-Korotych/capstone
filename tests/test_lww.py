@@ -1,9 +1,9 @@
+from kv.hlc import LOGICAL_BITS
 from kv.lww import lww
 from kv.shard.log import Entry
 
 T = 1_700_000_000_000
 SKEW_MS = 2000
-LOGICAL_BITS = 16
 OFFSET = 1
 
 

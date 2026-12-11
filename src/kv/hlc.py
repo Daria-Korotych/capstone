@@ -34,6 +34,7 @@ class HybridClock:
             if pt > physical_ms(self._last):
                 self._last = pt << LOGICAL_BITS
             else:
+                # Logical overflow carries into the physical part, which keeps the order monotonic.
                 self._last += 1
             return self._last
 

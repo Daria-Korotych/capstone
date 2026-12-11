@@ -296,6 +296,7 @@ CLOCK_START_MS = 1_700_000_000_000
 CLOCK_BEHIND_MS = 10_000
 ORDER_WRITES = 50
 CLOCK_PATTERN_MS = (0, 0, 1, -5, 2, 2, 0)
+WRITES_PER_MS = 2
 RESTART_WRITES = 3
 
 
@@ -318,7 +319,10 @@ def solo_replica(tmp_path, now_ms):
 
 
 async def test_hlc_order_matches_offset_order(tmp_path):
-    ticks = iter(CLOCK_START_MS + i // 2 + CLOCK_PATTERN_MS[i % 7] for i in range(ORDER_WRITES))
+    ticks = iter(
+        CLOCK_START_MS + i // WRITES_PER_MS + CLOCK_PATTERN_MS[i % len(CLOCK_PATTERN_MS)]
+        for i in range(ORDER_WRITES)
+    )
     replica = solo_replica(tmp_path, lambda: next(ticks))
     for i in range(ORDER_WRITES):
         await replica.write("put", TABLE, PK, None, {"n": i}, 1)
