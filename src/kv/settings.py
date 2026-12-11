@@ -7,6 +7,7 @@ from typing import Literal, get_args
 Role = Literal["coordinator", "shard"]
 Mode = Literal["single", "sharded"]
 ReplicaRole = Literal["leader", "follower"]
+ROLE_COORDINATOR: Role = "coordinator"
 
 ENV_PREFIX = "KV_"
 # ADR-0006: virtual nodes per shard on the hash ring.
@@ -104,6 +105,6 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
             raise ValueError(f"{ENV_PREFIX}{name.upper()} must be within 1..N ({settings.n})")
     if settings.http_pool_size < 1:
         raise ValueError(f"{ENV_PREFIX}HTTP_POOL_SIZE must be >= 1")
-    if settings.role == "coordinator" and not settings.jwt_public_key:
+    if settings.role == ROLE_COORDINATOR and not settings.jwt_public_key:
         raise ValueError(f"{ENV_PREFIX}JWT_PUBLIC_KEY is required for the coordinator")
     return settings

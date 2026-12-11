@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: issue-token.sh <sub> <scopes> <tables> <ttl_s>. Prints a JWT signed with the operator's Ed25519 key (ADR-0018).
-# <scopes> and <tables> are space-separated; <tables> holds globs, "" means all tables.
+# <scopes> and <tables> are space-separated; <tables> holds globs, "*" means all tables (an empty value is refused).
 # Key: $KV_JWT_KEY, default ~/.config/kv/jwt-ed25519.pem (scripts/m4/make-keys.sh).
 set -euo pipefail
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

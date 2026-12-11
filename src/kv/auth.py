@@ -18,11 +18,20 @@ LEEWAY_S = 30
 ALGORITHMS = ["EdDSA"]
 REQUIRED_CLAIMS = ["iss", "aud", "sub", "iat", "exp"]
 READ, WRITE, DELETE, ADMIN = "read", "write", "delete", "admin"
-READ_METHODS = frozenset({"GET", "HEAD"})
+GET, HEAD, PUT, DELETE_METHOD = "GET", "HEAD", "PUT", "DELETE"
+READ_METHODS = frozenset({GET, HEAD})
 PROTECTED_PREFIX = "/tables"
 ITEM_PATH_RE = re.compile(r"^/tables/[^/]+/items/")
 BEARER = "bearer"
+AUTH_HEADER = "Authorization"
 UNAUTHORIZED, FORBIDDEN = 401, 403
+ERROR_UNAUTHORIZED, ERROR_FORBIDDEN = "unauthorized", "forbidden"
+MISSING_TOKEN, BAD_SIGNATURE, EXPIRED, BAD_CLAIMS = (
+    "missing_token",
+    "bad_signature",
+    "expired",
+    "bad_claims",
+)
 MISSING_TABLE = "table"
 TABLE_SEGMENT = 2  # "/tables/<table>/..." split on "/"
 
@@ -60,22 +69,17 @@ def verify(token: str, key: Ed25519PublicKey) -> Principal:
             options={"require": REQUIRED_CLAIMS},
         )
     except jwt.ExpiredSignatureError:
-        raise AuthError("expired") from None
-    except (
-        jwt.InvalidAudienceError,
-        jwt.InvalidIssuerError,
-        jwt.MissingRequiredClaimError,
-        jwt.ImmatureSignatureError,
-        jwt.InvalidIssuedAtError,
-    ):
-        raise AuthError("bad_claims") from None
+        raise AuthError(EXPIRED) from None
+    except (jwt.DecodeError, jwt.InvalidAlgorithmError):
+        # Bad signature (a DecodeError), disallowed alg, or not a JWT at all.
+        raise AuthError(BAD_SIGNATURE) from None
     except jwt.InvalidTokenError:
-        # Bad signature, disallowed alg, or not a JWT at all.
-        raise AuthError("bad_signature") from None
+        # Signed by us but a claim is wrong: aud, iss, sub type, iat, nbf, a missing claim.
+        raise AuthError(BAD_CLAIMS) from None
     scope, tables = claims.get("scope"), claims.get("tables")
     valid_tables = isinstance(tables, list) and all(isinstance(t, str) for t in tables)
-    if not isinstance(scope, str) or not valid_tables or not isinstance(claims["sub"], str):
-        raise AuthError("bad_claims")
+    if not isinstance(scope, str) or not valid_tables:
+        raise AuthError(BAD_CLAIMS)
     return Principal(claims["sub"], frozenset(scope.split()), tuple(tables))
 
 
@@ -84,9 +88,9 @@ def required_scope(method: str, path: str) -> str:
     if method in READ_METHODS:
         return READ
     if ITEM_PATH_RE.match(path):
-        if method == "PUT":
+        if method == PUT:
             return WRITE
-        if method == "DELETE":
+        if method == DELETE_METHOD:
             return DELETE
     return ADMIN
 
@@ -97,7 +101,7 @@ def table_allowed(p: Principal, table: str) -> bool:
 
 
 def _deny(request: Request, status: int, body: dict[str, str]) -> Response:
-    if request.method == "HEAD":
+    if request.method == HEAD:
         return Response(status_code=status)
     return JSONResponse(body, status_code=status)
 
@@ -110,17 +114,17 @@ def install_auth_middleware(app: FastAPI, key: Ed25519PublicKey) -> None:
         path = request.scope["path"]  # decoded, exactly what the router matches
         if not path.startswith(PROTECTED_PREFIX):
             return await call_next(request)
-        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        scheme, _, token = request.headers.get(AUTH_HEADER, "").partition(" ")
         try:
             if scheme.lower() != BEARER or not token.strip():
-                raise AuthError("missing_token")
+                raise AuthError(MISSING_TOKEN)
             principal = verify(token.strip(), key)
         except AuthError as e:
-            return _deny(request, UNAUTHORIZED, {"error": "unauthorized", "reason": e.reason})
+            return _deny(request, UNAUTHORIZED, {"error": ERROR_UNAUTHORIZED, "reason": e.reason})
         scope = required_scope(request.method, path)
         if scope not in principal.scopes:
-            return _deny(request, FORBIDDEN, {"error": "forbidden", "missing": scope})
+            return _deny(request, FORBIDDEN, {"error": ERROR_FORBIDDEN, "missing": scope})
         segments = path.split("/")
         if len(segments) > TABLE_SEGMENT and not table_allowed(principal, segments[TABLE_SEGMENT]):
-            return _deny(request, FORBIDDEN, {"error": "forbidden", "missing": MISSING_TABLE})
+            return _deny(request, FORBIDDEN, {"error": ERROR_FORBIDDEN, "missing": MISSING_TABLE})
         return await call_next(request)

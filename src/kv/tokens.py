@@ -1,6 +1,7 @@
 """Issuer side of ADR-0018: runs on the operator's laptop or in CI, never on the coordinator.
 
 python -m kv.tokens --key PATH --sub S --scopes "read write" --tables "agent_*" --ttl 3600
+python -m kv.tokens --key PATH --sub S --scopes "read write admin" --tables "*" --ttl 3600
 python -m kv.tokens keygen --key PATH    # writes PATH (mode 600) and PATH.pub
 """
 
@@ -31,6 +32,8 @@ KEYGEN = "keygen"
 PRIVATE_KEY_MODE = 0o600
 PUBLIC_KEY_MODE = 0o644
 PUBLIC_SUFFIX = ".pub"
+# The CLI wants "*" for all tables, so a forgotten or empty argument never grants everything.
+ALL_TABLES = "*"
 
 
 def issue(
@@ -92,13 +95,19 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--key", type=Path, required=True, help="Ed25519 private key, PEM")
     parser.add_argument("--sub", required=True)
     parser.add_argument("--scopes", required=True, help='space-separated, e.g. "read write"')
-    parser.add_argument("--tables", default="", help="space-separated globs; empty = all")
+    parser.add_argument(
+        "--tables", required=True, help=f'space-separated globs; "{ALL_TABLES}" = all tables'
+    )
     parser.add_argument("--ttl", type=int, required=True, help="seconds")
     args = parser.parse_args(argv)
+    tables = args.tables.split()
+    if not tables:
+        parser.error(f'--tables is empty: pass globs, or "{ALL_TABLES}" for all tables')
     key = load_pem_private_key(args.key.read_bytes(), password=None)
     if not isinstance(key, Ed25519PrivateKey):
         parser.error(f"{args.key} is not an Ed25519 private key")
-    print(issue(key, args.sub, args.scopes, args.tables.split(), args.ttl))
+    # The claim's own encoding of "all tables" is an empty list (spec R7).
+    print(issue(key, args.sub, args.scopes, [] if ALL_TABLES in tables else tables, args.ttl))
     return 0
 
 

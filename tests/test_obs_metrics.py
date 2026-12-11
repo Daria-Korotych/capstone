@@ -50,6 +50,8 @@ COORDINATOR_LABELS = {"role": "coordinator"}
 EXPECTED_REPLICA_TARGETS = 5
 HISTOGRAM_BUCKET = "kv_request_duration_seconds_bucket"
 INF_BUCKET = "+Inf"
+ODD_METHODS = ("PATCH", "OPTIONS", "PROPFIND")
+OTHER_OP = "other"
 
 
 def samples(body: str) -> list:
@@ -124,6 +126,15 @@ def test_request_counted_by_op_and_status(tmp_path):
     assert value(body, "kv_requests_total", op="put", status="2xx") == 1
     assert value(body, "kv_requests_total", op="get", status="4xx") == 1
     assert 'op="head"' not in body
+
+
+def test_unlisted_methods_share_one_op_label(tmp_path):
+    client = coordinator(tmp_path)
+    for method in ODD_METHODS:
+        client.request(method, ITEM_URL)
+    body = client.get(METRICS_PATH).text
+    assert value(body, "kv_requests_total", op=OTHER_OP, status="4xx") == len(ODD_METHODS)
+    assert not any(f'op="{method.lower()}"' in body for method in ODD_METHODS)
 
 
 async def test_upstream_error_reason(tmp_path):

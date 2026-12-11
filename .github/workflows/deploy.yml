@@ -91,12 +91,19 @@ jobs:
         env:
           KV_JWT_PRIVATE_KEY: ${{ secrets.KV_JWT_PRIVATE_KEY }}
         run: |
-          # The key lives only in a mode-600 temp file for this step; smoke.sh signs 1 h tokens with it and masks them.
-          export KV_JWT_KEY
-          KV_JWT_KEY=$(mktemp "$RUNNER_TEMP/kv-jwt.XXXXXX")
-          trap 'rm -f "$KV_JWT_KEY"' EXIT
-          chmod 600 "$KV_JWT_KEY"
-          printf '%s\n' "$KV_JWT_PRIVATE_KEY" > "$KV_JWT_KEY"
+          # The key exists only in a mode-600 temp file, removed as soon as the 1 h smoke tokens are signed.
+          # Tokens are masked here: verify-app.sh hides smoke output, so a mask inside smoke.sh would never reach the runner.
+          token_ttl_s=3600
+          key=$(mktemp "$RUNNER_TEMP/kv-jwt.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$KV_JWT_PRIVATE_KEY" > "$key"
+          KV_TOKEN=$(KV_JWT_KEY=$key scripts/m4/issue-token.sh bench "read write admin" "*" "$token_ttl_s")
+          echo "::add-mask::$KV_TOKEN"
+          KV_READ_TOKEN=$(KV_JWT_KEY=$key scripts/m4/issue-token.sh smoke-reader read "*" "$token_ttl_s")
+          echo "::add-mask::$KV_READ_TOKEN"
+          rm -f "$key"
+          export KV_TOKEN KV_READ_TOKEN
           scripts/verify-app.sh
       - name: Close CI access
         # Skipped only when Deploy app never ran; if it failed midway the rule may exist, so still close it. Reruns the same ImageTag without CiCidr: rule removed, no instance replacement.

@@ -20,7 +20,7 @@ from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
 from kv.obs.metrics import CoordinatorMetrics, RegistryCollector, metrics_response
 from kv.ring import HashRing
-from kv.settings import Settings
+from kv.settings import ROLE_COORDINATOR, Settings
 
 log = logging.getLogger(__name__)
 
@@ -28,10 +28,12 @@ ITEM_PATH = "/tables/{table}/items/{pk:path}"
 QUORUM_HEADER = "X-Kv-Quorum"
 WEAK_QUORUM = "weak"
 STATUS_CREATED = 201
+# Bounded label values: any other method (even one rejected before auth) is "other".
+COUNTED_OPS = {"GET": "get", "HEAD": "head", "PUT": "put", "DELETE": "delete"}
+OTHER_OP = "other"
 STATUS_OK = 200
 STATUS_SERVER_ERROR_FLOOR = 500
 STATUS_CLASS_DIVISOR = 100
-ROLE_COORDINATOR = "coordinator"
 
 
 def host_port(url: str) -> str:
@@ -97,7 +99,7 @@ def create_coordinator_app(
         finally:
             # By path, not route: a request rejected before routing (401/403) still counts.
             if ITEM_PATH_RE.match(request.url.path):
-                op = request.method.lower()
+                op = COUNTED_OPS.get(request.method, OTHER_OP)
                 metrics.requests.labels(op, f"{status // STATUS_CLASS_DIVISOR}xx").inc()
                 metrics.duration.labels(op).observe(time.perf_counter() - started)
 

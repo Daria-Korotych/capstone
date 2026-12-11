@@ -32,7 +32,7 @@ EVIDENCE_DIR=${EVIDENCE_DIR:-"$DIR/../docs/m2/evidence/bench/$(date -u +%Y%m%dT%
 
 "$DIR/check-session.sh" >/dev/null
 # YCSB echoes its command line, token included, to stderr only: evidence files take stdout.
-TOKEN=$("$DIR/m4/issue-token.sh" bench "$BENCH_SCOPES" "" "$BENCH_TOKEN_TTL_S")
+TOKEN=$("$DIR/m4/issue-token.sh" bench "$BENCH_SCOPES" "*" "$BENCH_TOKEN_TTL_S")
 
 WORK=$(mktemp -d)
 cleanup() {

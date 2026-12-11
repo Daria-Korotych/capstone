@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: smoke.sh <coordinator-url>. End-to-end check of a running cluster.
-# Issues its own tokens with the private key at $KV_JWT_KEY (default ~/.config/kv/jwt-ed25519.pem).
+# Tokens: $KV_TOKEN (bench) and $KV_READ_TOKEN (read-only) when set, as in CI; otherwise issued here with the
+# private key at $KV_JWT_KEY (default ~/.config/kv/jwt-ed25519.pem).
 set -euo pipefail
 
 for tool in curl jq; do
@@ -24,17 +25,12 @@ body='{"v":"hello"}'
 expected='{"v":"hello","id":"k1"}'
 token_ttl_s=3600
 bench_scopes="read write admin"
-operator_scopes="read write delete admin"
+all_tables="*"
 
 fail() { echo "SMOKE FAILED: $*" >&2; exit 1; }
 issue_token="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/m4/issue-token.sh"
-token=$("$issue_token" bench "$bench_scopes" "" "$token_ttl_s") || fail "cannot issue the bench token"
-read_token=$("$issue_token" smoke-reader read "" "$token_ttl_s") || fail "cannot issue the read token"
-# bench has no delete scope (spec R7), so the delete step needs the operator's.
-operator_token=$("$issue_token" operator "$operator_scopes" "" "$token_ttl_s") || fail "cannot issue the operator token"
-if [ "${GITHUB_ACTIONS:-}" = true ]; then
-  for t in "$token" "$read_token" "$operator_token"; do echo "::add-mask::$t"; done
-fi
+token=${KV_TOKEN:-$("$issue_token" bench "$bench_scopes" "$all_tables" "$token_ttl_s")} || fail "cannot issue the bench token"
+read_token=${KV_READ_TOKEN:-$("$issue_token" smoke-reader read "$all_tables" "$token_ttl_s")} || fail "cannot issue the read token"
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 status() { code -H "Authorization: Bearer $token" "$@"; }
 kv() { curl -H "Authorization: Bearer $token" "$@"; }
@@ -65,9 +61,9 @@ until [ "$(status -X PUT "$item_url" -H 'content-type: application/json' -d "$bo
 done
 [ "$(status -I "$item_url")" = 200 ] || fail "head after put"
 [ "$(kv -sf "$item_url" | jq -cS .)" = "$(jq -cS . <<<"$expected")" ] || fail "get does not match"
+# bench has no delete scope (spec R7); the delete path itself is covered by pytest.
 [ "$(status -X DELETE "$item_url")" = 403 ] || fail "delete with the bench token is not 403"
-[ "$(code -X DELETE "$item_url" -H "Authorization: Bearer $operator_token")" = 204 ] || fail "delete"
-[ "$(status "$item_url")" = 404 ] || fail "get after delete is not 404"
+[ "$(status "$item_url")" = 200 ] || fail "item gone after a forbidden delete"
 [ "$(code "$item_url")" = 401 ] || fail "get without a token is not 401"
 [ "$(code -X PUT "$item_url" -H "Authorization: Bearer $read_token" -H 'content-type: application/json' -d "$body")" = 403 ] \
   || fail "put with a read-only token is not 403"
