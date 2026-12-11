@@ -7,7 +7,9 @@ import httpx
 
 from kv.coordinator.errors import ApiError
 from kv.coordinator.registry import ReplicaRecord, ReplicaRegistry
+from kv.lww import lww_key
 from kv.ring import EmptyRingError
+from kv.shard.log import Entry
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +98,7 @@ class ReplicatedBackend:
         return response
 
     async def _read(self, table: str, pk: str, sk: str | None) -> dict | None:
-        """The highest-version entry among R answers (tombstones included), or None."""
+        """The LWW-winning entry among R answers (tombstones included), or None."""
         shard = self._shard(table, pk)
 
         def no_quorum(cause: str) -> ApiError:
@@ -117,11 +119,14 @@ class ReplicatedBackend:
             ]
             raise no_quorum(", ".join(missing))
         winner = max(
-            (e for _, e in answered if e is not None), key=lambda e: e["version"], default=None
+            (e for _, e in answered if e is not None),
+            key=lambda e: lww_key(Entry.from_json(e)),
+            default=None,
         )
         if winner is not None:
+            winning_key = lww_key(Entry.from_json(winner))
             for rep, entry in answered:
-                if (0 if entry is None else entry["version"]) < winner["version"]:
+                if entry is None or lww_key(Entry.from_json(entry)) < winning_key:
                     self._spawn(self._repair(rep, winner))
         return winner
 

@@ -1,5 +1,6 @@
 import threading
 
+from kv.lww import lww_key
 from kv.shard.log import Entry
 
 Key = tuple[str, str, str | None]
@@ -46,7 +47,7 @@ class VersionedStore:
         key = (entry.table, entry.pk, entry.sk)
         with self._lock:
             current = self._entries.get(key)
-            if current is not None and entry.version <= current.version:
+            if current is not None and lww_key(entry) <= lww_key(current):
                 return False
             self._entries[key] = entry
             return True

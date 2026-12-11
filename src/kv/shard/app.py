@@ -37,9 +37,21 @@ class EntryBody(BaseModel):
     sk: str | None = None
     item: dict | None = None
     ts: float
+    hlc: int
+    replica_id: str
 
     def to_entry(self) -> Entry:
-        return Entry(self.offset, self.op, self.table, self.pk, self.sk, self.item, self.ts)
+        return Entry(
+            self.offset,
+            self.op,
+            self.table,
+            self.pk,
+            self.sk,
+            self.item,
+            self.ts,
+            self.hlc,
+            self.replica_id,
+        )
 
 
 class ReplicateBody(BaseModel):

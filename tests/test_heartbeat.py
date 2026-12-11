@@ -47,7 +47,8 @@ def make_settings(tmp_path, name, role, url, **kw):
 
 def entries(start, stop):
     return [
-        Entry(i, "put", TABLE, f"k{i}", None, {"n": i}, float(i)) for i in range(start, stop + 1)
+        Entry(i, "put", TABLE, f"k{i}", None, {"n": i}, float(i), i, "")
+        for i in range(start, stop + 1)
     ]
 
 
@@ -85,7 +86,10 @@ def test_heartbeat_body_carries_offset(tmp_path):
     app = create_shard_app(settings, client=httpx.AsyncClient())
     replica = app.state.replica
     replica.apply_entries(
-        [Entry(1, "put", TABLE, "a", None, {}, 1.0), Entry(2, "put", TABLE, "b", None, {}, LAST_TS)]
+        [
+            Entry(1, "put", TABLE, "a", None, {}, 1.0, 1, ""),
+            Entry(2, "put", TABLE, "b", None, {}, LAST_TS, 2, ""),
+        ]
     )
     assert heartbeat_body(settings, replica, INCARNATION) == {
         "shard_id": SHARD_ID,

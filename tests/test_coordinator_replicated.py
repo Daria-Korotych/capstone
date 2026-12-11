@@ -14,6 +14,7 @@ from kv.coordinator.replicated import RING_KEY_SEPARATOR
 from kv.ring import HashRing
 from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
 from kv.shard.app import create_shard_app
+from kv.shard.log import Entry
 
 COORD_HOST = "coord:9000"
 COORD_URL = f"http://{COORD_HOST}"
@@ -216,7 +217,7 @@ async def test_stale_follower_r1_vs_r2(cluster):
         assert (await cluster.get(item_url())).json()["name"] == ITEM_V2["name"]
     await cluster.drain()
     replica = cluster.replicas[r3].state.replica
-    assert replica.store.get(TABLE, PK, None).version == 2
+    assert replica.store.get(TABLE, PK, None).offset == 2
     assert replica.log.last_offset == 1  # repair fixes state, not the log
 
 
@@ -230,7 +231,7 @@ async def test_delete_not_resurrected_by_repair(cluster):
         assert (await cluster.head(item_url())).status_code == NOT_FOUND
     await cluster.drain()
     tombstone = cluster.store(r3).get(TABLE, PK, None)
-    assert (tombstone.op, tombstone.version) == ("delete", 2)
+    assert (tombstone.op, tombstone.offset) == ("delete", 2)
 
 
 async def test_leader_down_writes_503_reads_ok(cluster):
@@ -270,13 +271,21 @@ async def test_leader_unreachable_or_stale_role_is_leader_unavailable(cluster):
     assert response.json() == {"error": "leader_unavailable", "shard": owner}
 
 
+def leader_hlc(cluster, shard, offset):
+    replica = cluster.replicas[replica_id(shard, LEADER_SUFFIX)].state.replica
+    return replica.log.read_after(offset - 1, 1)[0].hlc
+
+
 async def test_leader_503_passes_through(cluster):
     owner = cluster.owner(PK)
     for suffix in REPLICA_SUFFIXES[1:]:
         cluster.stop(replica_id(owner, suffix))
     response = await cluster.put(item_url(), json=ITEM_V1)
     assert response.status_code == UNAVAILABLE
-    assert response.json() == {"error": "write_quorum_not_reached", "version": 1}
+    assert response.json() == {
+        "error": "write_quorum_not_reached",
+        "version": leader_hlc(cluster, owner, 1),
+    }
 
 
 async def test_read_quorum_not_reached(cluster):
@@ -423,3 +432,24 @@ def test_sharded_mode_builds_its_own_client(tmp_path):
         response = client.get(item_url())
     assert response.status_code == UNAVAILABLE
     assert response.json() == {"error": "no_shards"}
+
+
+LOW_HLC = 100
+HIGH_HLC = 200
+HIGH_OFFSET_LOW_HLC = 9
+
+
+async def test_read_winner_by_hlc(cluster):
+    owner = cluster.owner(PK)
+    r1, r2, r3 = (cluster.replicas[replica_id(owner, s)].state.replica for s in REPLICA_SUFFIXES)
+
+    def entry(offset, hlc, name):
+        return Entry(offset, "put", TABLE, PK, None, {"user_id": PK, "name": name}, 0.0, hlc, "x")
+
+    r1.store.apply(entry(1, HIGH_HLC, "new"))
+    r2.store.apply(entry(HIGH_OFFSET_LOW_HLC, LOW_HLC, "old"))
+    await started(cluster, w=2, r=N)
+    assert (await cluster.get(item_url())).json()["name"] == "new"
+    await cluster.drain()
+    assert r2.store.get(TABLE, PK, None).hlc == HIGH_HLC
+    assert r3.store.get(TABLE, PK, None).hlc == HIGH_HLC
