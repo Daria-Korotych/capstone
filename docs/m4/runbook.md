@@ -17,6 +17,7 @@ URL=http://localhost:8080
 - Replica view (no token, SG-protected): `curl -s "$URL/shards" | jq '.[] | {shard_id, replicas: [.replicas[] | {replica_id, role, alive, lag_records, lag_seconds}]}'`.
 - One request across hosts: send it with `-H 'X-Trace-Id: <id>'`, then `scripts/m4/trace.sh <id>` (AWS). Compose: `docker compose logs --no-log-prefix | jq -Rc 'fromjson? | select(.trace_id == "<id>")'`.
 - Not covered by any alert: the coordinator itself. If it dies, Prometheus loses both SD and the `kv_replica_*` series, the rules see no data and stay Normal. Check `curl -s "$URL/health"` when the dashboard goes blank.
+- Not covered either: Prometheus itself. All three rules set `execErrState: OK`, so when Grafana cannot query Prometheus (container down, wrong URL) every rule shows Normal, not Error. Spot it by the rule's Health column in Alerting → Alert rules (anything but `ok`), or by Prometheus `/targets` (AWS: `http://<monitoring-ip>:9090/targets`; compose: `http://localhost:9090/targets`) not answering or not showing 7 targets up.
 
 ## ReplicaDown
 

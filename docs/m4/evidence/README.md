@@ -20,7 +20,11 @@ Raw captured output; files are not edited after capture. Notes that correct them
 - [1-alert-rules.png](grafana/1-alert-rules.png): 3 provisioned rules, evaluated every 10 s; HighP99 Firing during a 32-thread load.
 - [2-dashboard-top.png](grafana/2-dashboard-top.png): panels 1–4 over 30 min with three t32 load windows.
 - [3-dashboard-bottom.png](grafana/3-dashboard-bottom.png): panels 3–6.
-- Known dashboard defects visible here, cause not yet checked: panel 4's shared axis reads 0–10000 % (the 5xx share is `percentunit`, the other series are req/s on the same axis); panel 6 shows a single ~50k line where 6 key series are expected. Open for the final review.
+- These screenshots predate the panel 4/5 axis fix; the dashboard in git no longer looks like this.
+- Panel 4 read 0–10000 %: the 5xx share was a flat 0, and with no soft max uPlot pads a flat-zero range to 0..100, which `percentunit` prints as 10000 %. Fixed: the share has its own left axis, min 0, soft max 1 % (2× SLO), so the 0.5 % line is in view; reasons and fallbacks are req/s on the right axis.
+- Panel 5 mixed seconds and records on one axis under the 5 s line. Fixed: seconds on the left (soft max 10 s), records on the right without the SLO line.
+- Panel 6 shows one ~50k line, not a defect: the 6 `kv_replica_items` series overlap because the replicas hold equal key counts at this scale.
+- Panel 1, shard-2 dips for one sample around 14:57 UTC: unexplained, not investigated.
 
 ## Pending
 
