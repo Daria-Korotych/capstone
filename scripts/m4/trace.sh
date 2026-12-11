@@ -28,5 +28,6 @@ for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
 [ $failed = 0 ] || { echo "log collection failed on some host" >&2; exit 1; }
 
 for host in "${HOSTS[@]}"; do
-  jq -Rc --arg host "$host" 'fromjson? | select(.trace_id != null) | {host: $host} + .' "$EC2_SSH_DIR/$host.log"
+  # grep -F is only a prefilter: it also matches longer ids and the id inside other fields.
+  jq -Rc --arg host "$host" --arg id "$TRACE_ID" 'fromjson? | select(.trace_id == $id) | {host: $host} + .' "$EC2_SSH_DIR/$host.log"
 done | jq -sc 'sort_by(.ts)[]'

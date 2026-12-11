@@ -41,7 +41,7 @@ rules_loaded() {
 
 check "$EXPECTED_TARGETS targets up == 1 (<=${TARGETS_WAIT_S}s)" wait_for $TARGETS_WAIT_S targets_up
 check "grafana /api/health ok (<=${GRAFANA_WAIT_S}s)" wait_for $GRAFANA_WAIT_S grafana_ok
-check "$EXPECTED_RULES alert rules loaded" rules_loaded
+check "$EXPECTED_RULES alert rules loaded (<=${GRAFANA_WAIT_S}s)" wait_for $GRAFANA_WAIT_S rules_loaded
 
 if [ $FAILED = 0 ]; then echo "PASS verify-monitoring"; else echo "FAIL verify-monitoring"; fi
 exit $FAILED
