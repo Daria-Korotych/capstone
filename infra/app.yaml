@@ -38,7 +38,7 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-coordinator-sg }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -50,7 +50,7 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-shard-sg }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -140,7 +140,7 @@ Resources:
       Tags:
         - { Key: Name, Value: kv-dev-coordinator }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -218,7 +218,7 @@ Resources:
         - { Key: KvReplicaId, Value: r1 }
         - { Key: KvReplicaRole, Value: leader }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -239,7 +239,7 @@ Resources:
         - { Key: KvReplicaId, Value: r2 }
         - { Key: KvReplicaRole, Value: follower }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -260,7 +260,7 @@ Resources:
         - { Key: KvReplicaId, Value: r3 }
         - { Key: KvReplicaRole, Value: follower }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -281,7 +281,7 @@ Resources:
         - { Key: KvReplicaId, Value: r1 }
         - { Key: KvReplicaRole, Value: leader }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -302,7 +302,7 @@ Resources:
         - { Key: KvReplicaId, Value: r2 }
         - { Key: KvReplicaRole, Value: follower }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -323,7 +323,7 @@ Resources:
         - { Key: KvReplicaId, Value: r3 }
         - { Key: KvReplicaRole, Value: follower }
         - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m3 }
+        - { Key: Milestone, Value: m4 }
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
@@ -340,3 +340,7 @@ Outputs:
     Value: !Ref CoordinatorSg
     Export:
       Name: kv-app-CoordinatorSgId
+  ShardSgId:
+    Value: !Ref ShardSg
+    Export:
+      Name: kv-app-ShardSgId

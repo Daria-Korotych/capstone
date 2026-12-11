@@ -30,7 +30,7 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name "$STACK" \
   --template-file "$DIR/../infra/app.yaml" \
   --parameter-overrides ImageTag="$IMAGE_TAG" OperatorCidr="$OPERATOR_CIDR" CiCidr="$CI_CIDR" Owner="$OWNER" \
     JwtPublicKey="$KV_JWT_PUBLIC_KEY" \
-  --tags Project=capstone-kv Milestone=m3 Owner="$OWNER" Environment=dev \
+  --tags Project=capstone-kv Milestone=m4 Owner="$OWNER" Environment=dev \
   --no-fail-on-empty-changeset
 
 aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \

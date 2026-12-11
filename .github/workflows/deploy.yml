@@ -105,6 +105,12 @@ jobs:
           rm -f "$key"
           export KV_TOKEN KV_READ_TOKEN
           scripts/verify-app.sh
+      - name: Deploy monitoring
+        env:
+          OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+        run: |
+          # stdout carries GrafanaUrl, which must not reach the public log.
+          scripts/deploy-monitoring.sh "$OWNER" "$IMAGE_TAG" >/dev/null
       - name: Close CI access
         # Skipped only when Deploy app never ran; if it failed midway the rule may exist, so still close it. Reruns the same ImageTag without CiCidr: rule removed, no instance replacement.
         if: always() && steps.deploy.outcome != 'skipped'

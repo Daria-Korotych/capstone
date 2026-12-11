@@ -21,7 +21,7 @@ source "$DIR/ec2-ssh.sh"
 trap ec2_ssh_close EXIT
 
 OWNER_TAG=$(aws ec2 describe-instances --region "$AWS_REGION" \
-  --filters "Name=tag:Name,Values=$COORDINATOR" Name=tag:Milestone,Values=m3 Name=instance-state-name,Values=running \
+  --filters "Name=tag:Name,Values=$COORDINATOR" Name=tag:Project,Values=capstone-kv Name=instance-state-name,Values=running \
   --query "Reservations[0].Instances[0].Tags[?Key=='Owner'].Value | [0]" --output text)
 [ "$OWNER_TAG" = "$OWNER" ] || { echo "$COORDINATOR owner is '$OWNER_TAG', not '$OWNER'" >&2; exit 1; }
 
