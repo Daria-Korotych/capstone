@@ -246,25 +246,50 @@ async def test_exists_errors_have_fixed_hints(agent):
     assert SORT_KEY_NOTE in bad
 
 
-async def test_malformed_coordinator_answers_are_tool_errors():
-    def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=NOT_JSON_BODY)
+class CountingTransport(httpx.MockTransport):
+    def __init__(self, handler) -> None:
+        super().__init__(handler)
+        self.requests = 0
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=COORD_URL) as http:
+    async def handle_async_request(self, request):
+        self.requests += 1
+        return await super().handle_async_request(request)
+
+
+async def test_malformed_coordinator_answers_are_tool_errors():
+    transport = CountingTransport(lambda _: httpx.Response(200, content=NOT_JSON_BODY))
+    async with httpx.AsyncClient(transport=transport, base_url=COORD_URL) as http:
         server = build_server(http)
         assert error_text(await call(server, "kv_read", table=AGENT_TABLE, pk=PK))
         created = await call(server, "kv_create", table=AGENT_TABLE, pk=PK, item=ITEM)
     assert created.structured_content["version"] == ""
+    assert transport.requests == 2
 
 
-async def test_dot_segment_pk_and_bad_table_never_reach_the_coordinator(operator):
-    for pk in DOT_PKS:
-        assert error_text(await call(operator, "kv_read", table=AGENT_TABLE, pk=pk))
-    for table in BAD_TABLE_NAMES:
-        assert error_text(await call(operator, "kv_read", table=table, pk=PK))
+async def test_dot_segment_pk_and_bad_table_never_reach_the_coordinator():
+    transport = CountingTransport(lambda _: httpx.Response(200, json={}))
+    async with httpx.AsyncClient(transport=transport, base_url=COORD_URL) as http:
+        server = build_server(http)
+        for pk in DOT_PKS:
+            assert error_text(await call(server, "kv_read", table=AGENT_TABLE, pk=pk))
+        for table in BAD_TABLE_NAMES:
+            assert error_text(await call(server, "kv_read", table=table, pk=PK))
+    assert transport.requests == 0
 
 
-async def test_pk_from_coordinator_detail_is_not_logged(agent, caplog):
+@pytest.fixture
+def unsilenced_loggers():
+    """Undo level changes made by earlier tests, so this one cannot be masked by them."""
+    names = ("mcp", "httpx", "httpcore")
+    saved = {n: logging.getLogger(n).level for n in names}
+    for n in names:
+        logging.getLogger(n).setLevel(logging.NOTSET)
+    yield
+    for n, level in saved.items():
+        logging.getLogger(n).setLevel(level)
+
+
+async def test_pk_from_coordinator_detail_is_not_logged(unsilenced_loggers, agent, caplog):
     caplog.set_level(logging.DEBUG)
     result = await call(
         agent, "kv_create", table=AGENT_TABLE, pk=SECRET_PK, item={PARTITION_KEY: "other"}

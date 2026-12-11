@@ -13,8 +13,9 @@ from pydantic import Field
 from kv.coordinator.models import TABLE_NAME_PATTERN
 
 SERVER_NAME = "kv"
-# Below INFO: the library logs every ToolError message, which can quote a raw pk.
+# Above INFO: the mcp library logs every ToolError message and httpx every URL; both can carry a pk.
 SERVER_LOG_LEVEL = "WARNING"
+QUIETED_LOGGERS = ("mcp", "httpx", "httpcore")
 DOT_SEGMENTS = {".", ".."}  # httpx would resolve these and leave the item route
 ETAG_HEADER = "ETag"
 WRITTEN_AT_HEADER = "X-Kv-Written-At"
@@ -67,8 +68,10 @@ def _json(response: httpx.Response) -> dict:
 def build_server(client: httpx.AsyncClient) -> MCPServer:
     """`client` carries base_url = the coordinator and the bearer token."""
     server = MCPServer(SERVER_NAME, log_level=SERVER_LOG_LEVEL)
-    # The library's own basicConfig is a no-op when the host already configured logging.
-    logging.getLogger("mcp").setLevel(SERVER_LOG_LEVEL)
+    # The library's own basicConfig is a no-op when the host already configured logging;
+    # httpx logs every request URL, which contains the raw pk, at INFO.
+    for name in QUIETED_LOGGERS:
+        logging.getLogger(name).setLevel(SERVER_LOG_LEVEL)
 
     async def call(method: str, table: str, pk: str, sk: str | None, **kwargs) -> httpx.Response:
         if not re.fullmatch(TABLE_NAME_PATTERN, table):

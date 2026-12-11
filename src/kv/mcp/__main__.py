@@ -1,4 +1,3 @@
-import asyncio
 import os
 import sys
 
@@ -18,10 +17,7 @@ def main() -> None:
     client = httpx.AsyncClient(
         base_url=url, headers={"Authorization": f"Bearer {token}"}, timeout=REQUEST_TIMEOUT_S
     )
-    try:
-        build_server(client).run()
-    finally:
-        asyncio.run(client.aclose())
+    build_server(client).run()  # run() owns the event loop; process exit closes the sockets
 
 
 if __name__ == "__main__":
