@@ -3,6 +3,7 @@
 # The kv-bench stack is always deleted on exit.
 # Optional env (defaults reproduce M2): WORKLOADS, THREAD_COUNTS (space-separated), EVIDENCE_DIR, MILESTONE,
 # SKIP_LOAD=1 (data already loaded; quorum changes do not touch replicas).
+# Signs its own bench token with the private key at $KV_JWT_KEY (default ~/.config/kv/jwt-ed25519.pem).
 set -euo pipefail
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$DIR/env.sh"
@@ -25,9 +26,13 @@ SKIP_LOAD=${SKIP_LOAD:-0}
 COORDINATOR_PORT=8080
 RUN_TIMEOUT_S=1800                  # upper bound for one remote YCSB run
 VNODES=200                          # DEFAULT_VNODES in src/kv/settings.py
+BENCH_SCOPES="read write admin"
+BENCH_TOKEN_TTL_S=28800             # 8 h, spec R7 bench token
 EVIDENCE_DIR=${EVIDENCE_DIR:-"$DIR/../docs/m2/evidence/bench/$(date -u +%Y%m%dT%H%M%SZ)"}
 
 "$DIR/check-session.sh" >/dev/null
+# YCSB echoes its command line, token included, to stderr only: evidence files take stdout.
+TOKEN=$("$DIR/m4/issue-token.sh" bench "$BENCH_SCOPES" "" "$BENCH_TOKEN_TTL_S")
 
 WORK=$(mktemp -d)
 cleanup() {
@@ -110,7 +115,7 @@ docker save "$IMAGE" | gzip | ssh "${SSH_OPTS[@]}" "$SSH_USER@$BENCH_IP" docker 
 
 mkdir -p "$EVIDENCE_DIR"
 KV_URL="http://$COORDINATOR_PRIVATE_IP:$COORDINATOR_PORT"
-ycsb() { bench_ssh timeout "$RUN_TIMEOUT_S" docker run --rm "$IMAGE" "$@" -p "kv.url=$KV_URL"; }
+ycsb() { bench_ssh timeout "$RUN_TIMEOUT_S" docker run --rm "$IMAGE" "$@" -p "kv.url=$KV_URL" -p "kv.token=$TOKEN"; }
 
 if [ "$SKIP_LOAD" = 1 ]; then
   echo "skipping load: data already in place" >&2

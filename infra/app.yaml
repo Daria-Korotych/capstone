@@ -21,6 +21,10 @@ Parameters:
     AllowedPattern: '^$|^(\d{1,3}\.){3}\d{1,3}/([1-9]|[12]\d|3[0-2])$'
   Owner:
     Type: String
+  JwtPublicKey:
+    Type: String
+    Description: Ed25519 JWT verification key, one base64 line (ADR-0018); public, not a secret
+    AllowedPattern: '^[A-Za-z0-9+/]+={0,2}$'
 
 Conditions:
   HasCiCidr: !Not [!Equals [!Ref CiCidr, '']]
@@ -107,6 +111,8 @@ Resources:
               [ "$i" -lt "$PULL_ATTEMPTS" ] || exit 1
               sleep "$PULL_DELAY_S"
             done
+            TOKEN=$(curl -fsX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            PRIVATE_IP=$(curl -fs -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
             cat > /etc/kv.env <<EOF
             KV_ROLE=coordinator
             KV_MODE=sharded
@@ -114,6 +120,8 @@ Resources:
             KV_N=3
             KV_W=2
             KV_R=2
+            KV_JWT_PUBLIC_KEY=${JwtPublicKey}
+            KV_ADVERTISE_URL=http://$PRIVATE_IP:8080
             EOF
             # Re-run by set-quorum.sh after editing /etc/kv.env.
             cat > /usr/local/bin/kv-run <<EOF

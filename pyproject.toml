@@ -8,6 +8,7 @@ dependencies = [
     "httpx",
     "prometheus_client",
     "pydantic>=2",
+    "pyjwt[crypto]",
     "uvicorn[standard]",
 ]
 

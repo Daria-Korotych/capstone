@@ -4,8 +4,13 @@ import kv.main
 from kv.main import build_app
 
 
-def test_role_selects_app(tmp_path):
-    env = {"KV_ROLE": "coordinator", "KV_MODE": "single", "KV_CATALOG_PATH": str(tmp_path / "c")}
+def test_role_selects_app(tmp_path, public_key_b64):
+    env = {
+        "KV_ROLE": "coordinator",
+        "KV_MODE": "single",
+        "KV_CATALOG_PATH": str(tmp_path / "c"),
+        "KV_JWT_PUBLIC_KEY": public_key_b64,
+    }
     coordinator_paths = {r.path for r in build_app(env).routes}
     shard_paths = {
         r.path for r in build_app({"KV_ROLE": "shard", "KV_DATA_DIR": str(tmp_path / "d")}).routes

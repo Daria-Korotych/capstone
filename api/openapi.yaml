@@ -207,9 +207,15 @@ paths:
       summary: Check that an item exists (EXISTS)
       responses:
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          description: Missing, malformed, expired or wrongly signed token, or wrong aud/iss (HEAD has no body)
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          description: The token lacks the read scope, or the table does not match its tables patterns (HEAD has no body)
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
         '200':
           description: Item exists
           headers:
@@ -677,6 +683,7 @@ components:
           enum: [unauthorized]
         reason:
           type: string
+          enum: [missing_token, bad_signature, expired, bad_claims]
     ForbiddenError:
       type: object
       required: [error, missing]
@@ -686,7 +693,7 @@ components:
           enum: [forbidden]
         missing:
           type: string
-          description: Scope the token lacks, or the table pattern that did not match.
+          description: 'The scope the token lacks (read, write, delete or admin), or the literal "table" when the table does not match any of the token''s tables globs.'
     SdTarget:
       type: object
       required: [targets, labels]

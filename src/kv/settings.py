@@ -50,6 +50,8 @@ class Settings:
     log_fsync: bool = False
     catchup: bool = True
     http_pool_size: int = DEFAULT_HTTP_POOL_SIZE
+    # One base64 line (DER of the Ed25519 public key); None leaves /tables open (tests only).
+    jwt_public_key: str | None = None
 
 
 def _choice(
@@ -95,10 +97,13 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         log_fsync=opt("LOG_FSYNC", lambda v: _bool(v, "LOG_FSYNC"), False),
         catchup=opt("CATCHUP", lambda v: _bool(v, "CATCHUP"), True),
         http_pool_size=opt("HTTP_POOL_SIZE", int, DEFAULT_HTTP_POOL_SIZE),
+        jwt_public_key=opt("JWT_PUBLIC_KEY"),
     )
     for name in ("w", "r"):
         if not 1 <= getattr(settings, name) <= settings.n:
             raise ValueError(f"{ENV_PREFIX}{name.upper()} must be within 1..N ({settings.n})")
     if settings.http_pool_size < 1:
         raise ValueError(f"{ENV_PREFIX}HTTP_POOL_SIZE must be >= 1")
+    if settings.role == "coordinator" and not settings.jwt_public_key:
+        raise ValueError(f"{ENV_PREFIX}JWT_PUBLIC_KEY is required for the coordinator")
     return settings

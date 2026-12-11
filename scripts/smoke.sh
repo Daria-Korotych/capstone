@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: smoke.sh <coordinator-url>. End-to-end check of a running cluster.
+# Issues its own tokens with the private key at $KV_JWT_KEY (default ~/.config/kv/jwt-ed25519.pem).
 set -euo pipefail
 
 for tool in curl jq; do
@@ -21,9 +22,24 @@ table="smoke_$(date +%s)_$$"
 item_url="$base/tables/$table/items/k1"
 body='{"v":"hello"}'
 expected='{"v":"hello","id":"k1"}'
+token_ttl_s=3600
+bench_scopes="read write admin"
+operator_scopes="read write delete admin"
 
 fail() { echo "SMOKE FAILED: $*" >&2; exit 1; }
-status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+issue_token="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/m4/issue-token.sh"
+token=$("$issue_token" bench "$bench_scopes" "" "$token_ttl_s") || fail "cannot issue the bench token"
+read_token=$("$issue_token" smoke-reader read "" "$token_ttl_s") || fail "cannot issue the read token"
+# bench has no delete scope (spec R7), so the delete step needs the operator's.
+operator_token=$("$issue_token" operator "$operator_scopes" "" "$token_ttl_s") || fail "cannot issue the operator token"
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  for t in "$token" "$read_token" "$operator_token"; do echo "::add-mask::$t"; done
+fi
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+status() { code -H "Authorization: Bearer $token" "$@"; }
+kv() { curl -H "Authorization: Bearer $token" "$@"; }
+# docker-compose.yml refuses to parse without KV_JWT_PUBLIC_KEY; ps/stop/start never use its value.
+compose() { KV_JWT_PUBLIC_KEY=${KV_JWT_PUBLIC_KEY:-unused} docker compose "$@"; }
 
 deadline=$((SECONDS + wait_timeout_s))
 until [ "$(curl -sf "$base/shards" | jq length 2>/dev/null || true)" = "$expected_shards" ]; do
@@ -48,29 +64,33 @@ until [ "$(status -X PUT "$item_url" -H 'content-type: application/json' -d "$bo
   sleep "$poll_interval_s"
 done
 [ "$(status -I "$item_url")" = 200 ] || fail "head after put"
-[ "$(curl -sf "$item_url" | jq -cS .)" = "$(jq -cS . <<<"$expected")" ] || fail "get does not match"
-[ "$(status -X DELETE "$item_url")" = 204 ] || fail "delete"
+[ "$(kv -sf "$item_url" | jq -cS .)" = "$(jq -cS . <<<"$expected")" ] || fail "get does not match"
+[ "$(status -X DELETE "$item_url")" = 403 ] || fail "delete with the bench token is not 403"
+[ "$(code -X DELETE "$item_url" -H "Authorization: Bearer $operator_token")" = 204 ] || fail "delete"
 [ "$(status "$item_url")" = 404 ] || fail "get after delete is not 404"
+[ "$(code "$item_url")" = 401 ] || fail "get without a token is not 401"
+[ "$(code -X PUT "$item_url" -H "Authorization: Bearer $read_token" -H 'content-type: application/json' -d "$body")" = 403 ] \
+  || fail "put with a read-only token is not 403"
 
 # Restart check needs a local compose stack; against a remote deployment it is skipped.
 local_stack=false
 case "$base" in
   http://localhost:*|http://127.0.0.1:*)
-    command -v docker >/dev/null && docker compose ps --services 2>/dev/null | grep -qx "$restart_service" && local_stack=true
+    command -v docker >/dev/null && compose ps --services 2>/dev/null | grep -qx "$restart_service" && local_stack=true
     ;;
 esac
 if [ "$local_stack" = true ]; then
   # Stop a follower, write a key it will miss (W=2 still met), start it: it must catch up from the leader's log.
-  trap 'docker compose start "$restart_service" >/dev/null 2>&1 || true' EXIT
-  docker compose stop "$restart_service" >/dev/null
+  trap 'compose start "$restart_service" >/dev/null 2>&1 || true' EXIT
+  compose stop "$restart_service" >/dev/null
   missed_key=""
   for i in $(seq "$max_key_probes"); do
     candidate="missed$i"
-    curl -sf -X PUT "$base/tables/$table/items/$candidate" -H 'content-type: application/json' -d "$body" >/dev/null || fail "put while $restart_service is down"
+    kv -sf -X PUT "$base/tables/$table/items/$candidate" -H 'content-type: application/json' -d "$body" >/dev/null || fail "put while $restart_service is down"
     if curl -sf "$restart_leader_url/internal/items/$table/$candidate" >/dev/null; then missed_key=$candidate; break; fi
   done
   [ -n "$missed_key" ] || fail "no key landed on $restart_shard in $max_key_probes probes"
-  docker compose start "$restart_service" >/dev/null
+  compose start "$restart_service" >/dev/null
   trap - EXIT
   deadline=$((SECONDS + catchup_timeout_s))
   until [ "$(status "$restart_replica_url/internal/items/$table/$missed_key")" = 200 ]; do

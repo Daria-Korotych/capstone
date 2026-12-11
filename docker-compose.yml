@@ -17,6 +17,7 @@ services:
       KV_N: "3"
       KV_W: ${KV_W:-2}
       KV_R: ${KV_R:-2}
+      KV_JWT_PUBLIC_KEY: ${KV_JWT_PUBLIC_KEY:?set KV_JWT_PUBLIC_KEY (printed by scripts/m4/make-keys.sh)}
     ports:
       - "8080:8080"
     volumes:

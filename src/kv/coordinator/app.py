@@ -1,5 +1,4 @@
 import logging
-import re
 import time
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -10,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry
 
+from kv.auth import ITEM_PATH_RE, install_auth_middleware, load_public_key
 from kv.coordinator.backends import Backend, LocalBackend
 from kv.coordinator.catalog import Catalog, TableConflict
 from kv.coordinator.errors import ApiError
@@ -25,7 +25,6 @@ from kv.settings import Settings
 log = logging.getLogger(__name__)
 
 ITEM_PATH = "/tables/{table}/items/{pk:path}"
-ITEM_PATH_RE = re.compile(r"^/tables/[^/]+/items/")
 QUORUM_HEADER = "X-Kv-Quorum"
 WEAK_QUORUM = "weak"
 STATUS_CREATED = 201
@@ -78,6 +77,9 @@ def create_coordinator_app(
             await own_client.aclose()
 
     app = FastAPI(lifespan=lifespan)
+    if settings.jwt_public_key:
+        # Added first, so trace and metrics wrap it: a 401/403 still gets a trace id and a count.
+        install_auth_middleware(app, load_public_key(settings.jwt_public_key))
     install_trace_middleware(app, "kv.coordinator")
     app.state.registry = registry
     app.state.backend = backend
@@ -93,7 +95,8 @@ def create_coordinator_app(
             status = response.status_code
             return response
         finally:
-            if getattr(request.scope.get("route"), "path", None) == ITEM_PATH:
+            # By path, not route: a request rejected before routing (401/403) still counts.
+            if ITEM_PATH_RE.match(request.url.path):
                 op = request.method.lower()
                 metrics.requests.labels(op, f"{status // STATUS_CLASS_DIVISOR}xx").inc()
                 metrics.duration.labels(op).observe(time.perf_counter() - started)
