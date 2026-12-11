@@ -31,6 +31,10 @@ SLO_ERROR_RATE = 0.005
 SLO_LAG_S = 5
 COUNTER_SUFFIX = "_total"
 HISTOGRAM_SERIES = "(_bucket|_sum|_count)?"
+RECORDS_REF = "B"
+LEFT_AXIS, RIGHT_AXIS = "left", "right"
+# uPlot pads a flat-zero range to 0..100; a soft max of twice the SLO keeps the line in view.
+SLO_HEADROOM = 2
 
 
 class NoReplicas:
@@ -132,3 +136,33 @@ def test_error_panel_slo_applies_only_to_the_error_rate_series():
     assert override["matcher"]["options"] == QUERY_REF
     units = [p["value"] for p in override["properties"] if p["id"] == "unit"]
     assert units == ["percentunit"]
+
+
+def override_props(panel: dict, ref: str) -> dict:
+    [override] = [
+        o
+        for o in panel["fieldConfig"]["overrides"]
+        if o["matcher"] == {"id": "byFrameRefID", "options": ref}
+    ]
+    return {p["id"]: p["value"] for p in override["properties"]}
+
+
+def test_error_share_has_its_own_left_axis_scaled_to_the_slo():
+    panel = next(p for p in dashboard()["panels"] if p["id"] == ERROR_PANEL)
+    assert panel["fieldConfig"]["defaults"]["custom"]["axisPlacement"] == RIGHT_AXIS
+    share = override_props(panel, QUERY_REF)
+    assert share["custom.axisPlacement"] == LEFT_AXIS
+    assert share["min"] == 0
+    assert share["custom.axisSoftMax"] == SLO_ERROR_RATE * SLO_HEADROOM
+
+
+def test_lag_records_sit_on_the_right_axis_without_the_seconds_slo_line():
+    panel = next(p for p in dashboard()["panels"] if p["id"] == LAG_PANEL)
+    defaults = panel["fieldConfig"]["defaults"]
+    assert defaults["unit"] == "s"
+    assert defaults["custom"]["axisPlacement"] == LEFT_AXIS
+    assert defaults["custom"]["axisSoftMax"] == SLO_LAG_S * SLO_HEADROOM
+    records = override_props(panel, RECORDS_REF)
+    assert records["custom.axisPlacement"] == RIGHT_AXIS
+    assert records["unit"] == "none"
+    assert records["custom.thresholdsStyle"] == {"mode": "off"}
