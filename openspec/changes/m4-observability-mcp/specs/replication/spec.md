@@ -74,3 +74,59 @@
 - **GIVEN** лідер не відповів на запис
 - **WHEN** координатор отримав transport error
 - **THEN** запис не повторюється, відповідь 503
+
+## MODIFIED Requirements
+
+### Requirement: Append-only log
+Репліка SHALL тримати `/data/log.jsonl` у Docker volume; один рядок = один запис `{offset, op: put|delete, table, pk, sk, item, ts, hlc, replica_id, version}`. `offset` SHALL зростати строго на 1 у межах шарда і видаватись лише лідером; `version = hlc` (HLC лідера), `replica_id` — лідер, що видав запис. Для записів M3 без `hlc` SHALL діяти `hlc = offset`.
+
+#### Scenario: Offsets are gapless
+- **GIVEN** лідер прийняв 3 записи
+- **WHEN** прочитано `/data/log.jsonl`
+- **THEN** offset кожного на 1 більший за попередній, `version` дорівнює `hlc`, а `hlc` зростає разом з `offset`
+
+### Requirement: Catch-up and version rule
+Після рестарту фоловер SHALL сам тягти `GET /internal/log?after=<last_offset>` у лідера. Store SHALL застосовувати запис лише якщо він новіший за збережений за LWW, тобто за `(hlc, replica_id)` (replay, replicate, catch-up, repair). `/internal/log` SHALL бути на кожній репліці.
+
+#### Scenario: Older version is ignored
+- **GIVEN** у store ключ з HLC 7
+- **WHEN** прийшов запис цього ключа з HLC 4
+- **THEN** store лишається з HLC 7
+
+#### Scenario: Equal HLC breaks by replica_id
+- **GIVEN** у store ключ з HLC 7 від `r1`
+- **WHEN** прийшов запис цього ключа з HLC 7 від `r2`
+- **THEN** store зберігає запис від `r2`
+
+#### Scenario: Resync
+- **GIVEN** фоловер лежав, поки пройшло 100 записів
+- **WHEN** він піднявся
+- **THEN** він отримує лише ці 100 записів (`after=<last_offset>`), не весь лог
+
+### Requirement: Read path
+Coordinator SHALL обирати R живих реплік шарда по колу (round-robin зі зсувом), слати паралельно і повертати переможця за LWW `(hlc, replica_id)`; tombstone-переможець дає 404. Якщо репліка не відповіла (transport error), coordinator SHALL пробувати наступну eligible репліку того ж шарда; лише коли відповідей менше за R і eligible реплік не лишилось → `503 {error: read_quorum_not_reached}`. HEAD іде тим самим шляхом.
+
+#### Scenario: Even spread
+- **GIVEN** шард з 3 живими репліками, R=2
+- **WHEN** виконано 30 000 GET на цей шард
+- **THEN** кожна репліка обслужила 33 % ± 5 % (лічильник у `/health`)
+
+#### Scenario: Dead replica is replaced by the next one
+- **GIVEN** одна з R обраних реплік не відповідає, а в шарді є ще eligible репліка
+- **WHEN** виконано GET
+- **THEN** відповідь 200, а `kv_read_fallbacks_total{shard}` зріс на 1
+
+### Requirement: Read repair
+Якщо серед R відповідей є запис, старіший за переможця за LWW `(hlc, replica_id)`, coordinator SHALL фоном слати відсталій репліці `POST /internal/repair {entry}`. Репліка застосовує за тим самим правилом LWW; `last_offset` не змінюється. Відповідь клієнту SHALL NOT чекати repair.
+
+#### Scenario: Stale read and repair
+- **GIVEN** фоловер зупинено, записано v2, фоловер запущено до того, як догнав (catch-up вимкнено тестовим перемикачем)
+- **WHEN** `set-quorum.sh 2 1` і 3 читання з R=1
+- **THEN** одне з них повертає v1
+- **WHEN** `set-quorum.sh 2 2` і читання з R=2
+- **THEN** повертається v2, і після repair фоловер теж має v2
+
+#### Scenario: Tombstone is not resurrected
+- **GIVEN** ключ видалено (tombstone з більшим HLC), а репліка має старіший put
+- **WHEN** read repair розвозить переможця за LWW
+- **THEN** репліка отримує tombstone, ключ лишається 404
