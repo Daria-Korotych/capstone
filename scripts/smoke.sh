@@ -26,6 +26,8 @@ expected='{"v":"hello","id":"k1"}'
 token_ttl_s=3600
 bench_scopes="read write admin"
 all_tables="*"
+metrics_url="$base/metrics"
+requests_metric=kv_requests_total
 
 fail() { echo "SMOKE FAILED: $*" >&2; exit 1; }
 issue_token="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/m4/issue-token.sh"
@@ -96,4 +98,6 @@ if [ "$local_stack" = true ]; then
 else
   echo "restart check skipped (not a local compose stack)"
 fi
+# Spec R10: /metrics is part of the smoke contract, served without a token.
+curl -sf "$metrics_url" | grep -q "^$requests_metric" || fail "$metrics_url does not expose $requests_metric"
 echo "SMOKE OK"

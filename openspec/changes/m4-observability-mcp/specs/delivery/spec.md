@@ -28,12 +28,17 @@ CI SHALL збирати образ `capstone-monitoring:<sha>` (Prometheus + Gra
 - **THEN** тег образу = SHA коміту, а конфіг узято з `monitoring/`
 
 ### Requirement: Monitoring scripts and local stack
-Repo SHALL мати `scripts/deploy-monitoring.sh <Owner>`, `scripts/verify-monitoring.sh` (Prometheus бачить 7 targets `up == 1`; Grafana відповідає; 3 правила алертів завантажені) і `scripts/m4/demo-alerts.sh [compose|aws]` (кожен з 3 алертів спрацьовує без вбудованих у код «поломок»). `docker-compose.yml` SHALL отримати `prometheus` і `grafana`.
+Repo SHALL мати `scripts/deploy-monitoring.sh <Owner>`, `scripts/verify-monitoring.sh` (Prometheus бачить 7 targets `up == 1`; Grafana відповідає; 3 правила алертів завантажені) і `scripts/m4/demo-alerts.sh [compose|aws]` (кожен з 3 алертів спрацьовує без вбудованих у код «поломок»). `docker-compose.yml` SHALL отримати `prometheus` і `grafana`; `scripts/smoke.sh` SHALL перевіряти `/metrics` (є `kv_requests_total`) і авторизацію (без токена 401, з `read` на PUT 403).
 
 #### Scenario: Verify passes
 - **GIVEN** задеплоєні стеки
 - **WHEN** виконано `scripts/verify-monitoring.sh`
 - **THEN** 7 targets up, Grafana відповідає, 3 правила завантажені
+
+#### Scenario: Smoke checks metrics
+- **GIVEN** запущений кластер
+- **WHEN** виконано `scripts/smoke.sh <url>`
+- **THEN** `GET /metrics` без токена віддає `kv_requests_total`, інакше smoke падає
 
 #### Scenario: Demo triggers every alert
 - **GIVEN** кластер
