@@ -7,7 +7,8 @@
 # re-sends the gap), so the demo drops leader -> follower traffic instead; heartbeats keep the follower alive.
 # compose only: DEMO_COORDINATOR_CPUS=<n> caps the coordinator during HighP99, because a laptop outruns the t3 hosts the
 # 150 ms SLO was measured on; unset, the demo runs uncapped.
-# aws: untested until the kv-monitoring stack exists; the load comes from scripts/run-bench.sh (data must be loaded already).
+# aws: the load runs on the kv-bench host, which must already be up with the YCSB image:
+# KEEP_STACK=1 scripts/run-bench.sh <Owner> leaves it so. Delete kv-bench by hand afterwards.
 set -euo pipefail
 
 usage() { echo "usage: demo-alerts.sh [compose | aws <Owner>]" >&2; exit 2; }
@@ -35,7 +36,7 @@ lag_resolved_timeout_s=240
 p99_firing_timeout_s=360
 p99_resolved_timeout_s=240
 ready_timeout_s=60
-down_budget_s=36
+down_budget_s=41    # heartbeat -> dead 6 + scrape 5 + eval 10 + for 15 s rounded up to the next 10 s eval (20)
 lag_threads=8
 p99_threads=32
 demo_records=5000
@@ -47,6 +48,8 @@ token_ttl_s=3600
 bench_scopes="read write admin"
 all_tables="*"
 alerts_path=/api/prometheus/grafana/api/v1/alerts
+history_path=/api/v1/rules/history    # readable by the anonymous Viewer
+rule_uids="kv-replica-down kv-replication-lag-high kv-high-p99"
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "DEMO FAILED: $*" >&2; exit 1; }
@@ -101,14 +104,21 @@ else
   grafana=$(stack_output kv-monitoring GrafanaUrl)
   kill_replica() { ec2_ssh "kv-dev-$1" sudo docker kill kv >/dev/null; }
   start_replica() { ec2_ssh "kv-dev-$1" sudo /usr/local/bin/kv-run >/dev/null; }
+  bench_host=kv-dev-bench
+  kv_url="http://$(stack_output kv-app CoordinatorPrivateIp):8080"
+  ec2_ssh "$bench_host" docker image inspect "$ycsb_image" >/dev/null 2>&1 \
+    || fail "$bench_host with $ycsb_image not found: run KEEP_STACK=1 scripts/run-bench.sh $owner first"
+  # YCSB echoes its command line, token included, to stderr only.
   load_start() { # <threads>
-    # Job control gives the bench its own process group, so load_stop can take down its ssh and docker children too.
-    set -m
-    THREAD_COUNTS=$1 WORKLOADS=$load_workload SKIP_LOAD=1 "$dir/../run-bench.sh" "$owner" >/dev/null 2>&1 &
-    load_pid=$!
-    set +m
+    ec2_ssh "$bench_host" docker run -d --rm --name "$load_name" "$ycsb_image" -t -P "/workloads/$load_workload" \
+      -threads "$1" -p recordcount="$demo_records" -p operationcount="$demo_operations" \
+      -p kv.url="$kv_url" -p kv.token="$token" >/dev/null 2>&1
   }
-  load_prepare() { :; }
+  load_prepare() {
+    ec2_ssh "$bench_host" docker run --rm "$ycsb_image" -load -P "/workloads/$load_workload" -threads 8 \
+      -p recordcount="$demo_records" -p kv.url="$kv_url" -p kv.token="$token" 2>/dev/null \
+      | grep -E '^\[OVERALL\], (RunTime|Throughput)' || true
+  }
   partition() { # <add|heal>
     local flag=-I victim_ip
     [ "$1" = heal ] && flag=-D
@@ -116,7 +126,7 @@ else
       Name=instance-state-name,Values=running --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)
     ec2_ssh "kv-dev-$lag_leader" "sudo iptables $flag DOCKER-USER -d $victim_ip -j DROP"
   }
-  load_stop() { [ -z "${load_pid:-}" ] || kill -- "-$load_pid" 2>/dev/null || true; }
+  load_stop() { ec2_ssh "$bench_host" docker rm -f "$load_name" >/dev/null 2>&1 || true; }
   coordinator_cpus() { :; }
   close_mode() { ec2_ssh_close; }
 fi
@@ -180,6 +190,7 @@ watch_resolved() { # <alertname> <timeout_s>
 }
 action() { action_at=$SECONDS; mark "ACTION $*"; }
 
+demo_start_ms=$(($(date -u +%s) * 1000))
 step "0. cluster ready, no alert firing"
 wait_for "grafana" "$ready_timeout_s" grafana_ready
 wait_for "all replicas alive" "$ready_timeout_s" cluster_ready
@@ -227,4 +238,13 @@ echo "HighP99: Firing $seconds_to_firing s after the load started"
 mark "RECOVERY stop load"
 load_stop
 watch_resolved HighP99 "$p99_resolved_timeout_s"
+
+step "4. Grafana state history (UTC, prev -> next)"
+for uid in $rule_uids; do
+  # Times are in microseconds; the text starts with "<title> {labels} - <values>".
+  curl -sf "$grafana$history_path?ruleUID=$uid&from=$demo_start_ms" | jq -r '
+    .data.values as [$t, $text, $prev, $next] | range($t | length) as $i
+    | "\($t[$i] / 1000000 | floor | strftime("%Y-%m-%dT%H:%M:%SZ"))  \($text[$i] | split(" - ")[0])  \($prev[$i]) -> \($next[$i])"' \
+    | sort || echo "$uid: no state history"
+done
 echo "DEMO OK"
