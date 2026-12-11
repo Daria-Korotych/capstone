@@ -11,4 +11,4 @@
 - [x] 9. Деплой у sandbox (сесія)
 - [x] 10. Бенчмарк YCSB: W=2/R=2 (6 прогонів), W=1/R=3 і W=3/R=1 (`m2-a`, 8 потоків) (сесія)
 - [x] 11. `docs/m3/{architecture,benchmark}.md`, README, ADR updates
-- [ ] 12. `docs/m3/ai-critique.md`
+- [x] 12. `docs/m3/ai-critique.md`
