@@ -143,7 +143,7 @@ sequenceDiagram
 - Ring over `shard_id`; key positions are the same as in M2. Leader fixed by config, no election (M4).
 - `offset` is gapless per shard, issued by the leader; `version = offset`. A store applies a record only if its version is newer.
 - Delete is a tombstone, so read repair cannot resurrect a key.
-- W and R live in the coordinator env (`scripts/m3/set-quorum.sh <W> <R>`). `R + W <= N` adds `X-Kv-Quorum: weak`.
+- W and R live in the coordinator env (compose: `KV_W=.. KV_R=.. docker compose up -d --no-deps --force-recreate coordinator`; AWS: `scripts/m3/set-quorum.sh <Owner> <W> <R>`). `R + W <= N` adds `X-Kv-Quorum: weak`.
 - Lag comes from the leader's `follower_acks`; fallback is the max offset of alive replicas when the leader is dead or sends no acks.
 - Internal HTTP uses one keep-alive pool per process (`KV_HTTP_POOL_SIZE=128`); instances raise `nf_conntrack_max` to 131072 ([ADR-0008](../adr/0008-compute-and-exposure.md)).
 

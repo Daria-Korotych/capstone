@@ -22,7 +22,7 @@ scripts/m3/demo-failover.sh              # stale read with R=1, repaired with R=
 .venv/bin/pytest -q                      # tests
 ```
 
-Compose starts the coordinator and 6 replicas (2 shards × 3). `scripts/m3/set-quorum.sh <W> <R>` restarts only the coordinator with new W/R (default 2/2).
+Compose starts the coordinator and 6 replicas (2 shards × 3). Default quorum is W=2, R=2. Change it with `KV_W=.. KV_R=.. docker compose up -d --no-deps --force-recreate coordinator`; `scripts/m3/set-quorum.sh <Owner> <W> <R>` does the same on AWS (SSH, kv-app stack).
 
 ## Bring it up
 

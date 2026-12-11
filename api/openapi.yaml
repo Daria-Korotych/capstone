@@ -401,11 +401,11 @@ components:
         lag_records:
           type: integer
           minimum: 0
-          description: Leader last_offset minus this replica's last_offset.
+          description: Leader last_offset minus the offset the leader last recorded for this replica in follower_acks (fallback if the leader is dead or sends no acks, max alive offset minus this replica last_offset).
         lag_seconds:
           type: number
           minimum: 0
-          description: Leader last_ts minus this replica's last_ts; 0 when offsets are equal.
+          description: Seconds of lag derived from the same source as lag_records (leader follower_acks, fallback max alive offset); 0 when lag_records is 0.
     ShardView:
       type: object
       required: [shard_id, replicas]
