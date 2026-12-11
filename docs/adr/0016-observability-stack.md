@@ -24,7 +24,7 @@ Status: Accepted
 - Targets: `GET /sd/targets` координатора (формат `http_sd_config`), refresh 30 с. Scrape 5 с, retention 24 год.
 - Конфіги в repo `monitoring/`, потрапляють на хост через образ CI (тег = SHA). Руками на хості нічого.
 - Алерти: Grafana unified alerting, лише в UI, без сповіщень (`ReplicaDown`, `HighP99`, `ReplicationLagHigh`). Мертва репліка не дублюється: `ReplicationLagHigh` має `and kv_replica_up == 1`.
-- Час детекції відмови вузла: ≤ ~36 с (heartbeat → dead 6 с → scrape ≤ 5 с → оцінка ≤ 10 с → `for` 15 с). Вимірюється на демо.
+- Час детекції відмови вузла: ≤ ~41 с (heartbeat → dead 6 с → scrape ≤ 5 с → оцінка ≤ 10 с → `for` 15 с, що при оцінці раз на 10 с стає 20 с). Виміряно: AWS 36 с, compose 39 с ([evidence](../m4/evidence/alerts/)).
 - Grafana: анонімний Viewer; порт 3000 лише для `OperatorCidr`; пароль admin генерується на хості й лишається там (`/root/grafana-admin`).
 - Saturation хоста не збираємо ([ADR-0014](0014-metrics-and-sli.md)).
 
@@ -32,15 +32,21 @@ Status: Accepted
 
 Борг M3: після пулу 128 A t8 став на 14 % повільнішим, p99 +45 %, при тому самому CPU. Причину (пул чи шум сесій) не розділено. Перевірка за метриками M4: A t8 з `KV_HTTP_POOL_SIZE` = 20 / 40 / 128; обрати найменший пул без conntrack-проблеми на t32.
 
-Результат (заповнюється в Task 9):
+**Рішення:** `DEFAULT_HTTP_POOL_SIZE = 40`. Найменший пул без churn з'єднань на t32; на швидкість і CPU розмір пулу не впливає.
 
-| Пул | Throughput | p99 | CPU координатора на запит | conntrack на t32 |
-|---|---|---|---|---|
-| 20 | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| 40 | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| 128 | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+- Прогін 2026-12-11, AWS, W2/R2, YCSB A, 40 000 операцій на прогін (M3: 200 000), змінювали лише пул координатора. Сирі дані: [pool/20261211T143752Z](../m4/evidence/pool/20261211T143752Z/), скрипт `scripts/m4/pool-bench.sh`.
+- CPU на запит = CPU контейнера координатора з cgroup хоста (`cpu.stat`) / приріст `kv_requests_total` координатора.
+- conntrack: з'єднання координатора до реплік одразу після t32 (`/proc/net/tcp` у netns контейнера) і `table full` у `dmesg` на всіх 7 хостах.
 
-Обрано: _TBD_.
+| Пул | Throughput t8 / t32, ops/s | p99 READ / UPDATE t8, мс | p99 READ / UPDATE t32, мс | CPU на запит t8 / t32, мс | conntrack на t32 |
+|---|---|---|---|---|---|
+| 20 | 175 / 154 | 74 / 111 | 320 / 392 | 5,6 / 6,5 | TIME_WAIT 2 098, conntrack 1 216; table full 0 |
+| 40 | 173 / 148 | 75 / 111 | 356 / 433 | 5,7 / 6,7 | TIME_WAIT 0, ESTABLISHED 22, conntrack 128; table full 0 |
+| 128 | 174 / 146 | 74 / 106 | 345 / 424 | 5,7 / 6,8 | TIME_WAIT 0, ESTABLISHED 22, conntrack 124; table full 0 |
+
+- Між пулами throughput і CPU в межах ±3 %, p99 ±6 % без тренду за розміром, тобто шум. Борг M3 (−14 % на t8 після пулу 128) — шум сесій, не пул.
+- Пулам 40 і 128 вистачає 22 keep-alive з'єднань. Пул 20 менший за цю потребу: з'єднання закриваються й відкриваються (TIME_WAIT 2 098), це симптом бага 2 з M3. 40 — запас ≈ 2× над піком.
+- Пул 40 діє і на репліки (реплікація leader → follower); їх у прогоні не змінювали (128).
 
 ## Consequences
 
@@ -49,4 +55,4 @@ Status: Accepted
 - Мінус: +1 вузол, ≈ $0,08 за сесію.
 - Мінус: алерти живуть у Grafana (state у БД Grafana); на новому хості провізіонуються з repo.
 - Мінус: немає нотифікацій поза UI: оператор має дивитись у Grafana.
-- Мінус: CPU координатора для R9a беремо з хоста, не з метрик (ADR-0014).
+- Мінус: CPU координатора для R9a беремо з cgroup контейнера на хості, не з метрик (ADR-0014); з метрик лише кількість запитів (`kv_requests_total`).
