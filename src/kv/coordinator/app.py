@@ -51,13 +51,17 @@ def create_coordinator_app(
         registry = ReplicaRegistry(
             HashRing(settings.vnodes), settings.dead_after_s, settings.max_lag
         )
+    metrics_registry = CollectorRegistry()
+    metrics = CoordinatorMetrics(metrics_registry)
     own_client = None
     backend: Backend = LocalBackend()
     weak = False
     if settings.mode == "sharded":
         if client is None:
             client = own_client = internal_client(settings)
-        backend = ReplicatedBackend(registry, client, settings.w, settings.r)
+        backend = ReplicatedBackend(
+            registry, client, settings.w, settings.r, metrics.read_fallbacks
+        )
         weak = settings.r + settings.w <= settings.n
         if weak:
             log.warning(
@@ -77,8 +81,7 @@ def create_coordinator_app(
     install_trace_middleware(app, "kv.coordinator")
     app.state.registry = registry
     app.state.backend = backend
-    metrics_registry = app.state.metrics_registry = CollectorRegistry()
-    metrics = CoordinatorMetrics(metrics_registry)
+    app.state.metrics_registry = metrics_registry
     metrics_registry.register(RegistryCollector(registry))
 
     @app.middleware("http")

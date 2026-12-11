@@ -195,6 +195,24 @@ def test_read_set_tops_up_with_lagging_when_short(registry):
         assert [r.replica_id for r in chosen] == ["r1", "r2"]
 
 
+def test_read_set_is_prefix_of_read_order(registry, ring, clock):
+    three_replicas(registry)
+    full = [rec.replica_id for rec in registry.read_order(SHARD)]
+    assert full == ["a", "b", "c"]
+    for r in range(1, ALL_THREE + 1):
+        fresh = ReplicaRegistry(ring, DEAD_AFTER_S, MAX_LAG, clock)
+        three_replicas(fresh)
+        assert [rec.replica_id for rec in fresh.read_set(SHARD, r)] == full[:r]
+
+
+def test_read_order_lists_lagging_last(registry):
+    acks = {"r2": ack(LAGGING_R2_ACK, LEADER_TS), "r3": ack(LAGGING_R3_ACK, LEADER_TS)}
+    registry.heartbeat(hb("r1", "leader", SKEW_LEADER_OFFSET, SKEW_LEADER_TS, follower_acks=acks))
+    registry.heartbeat(hb("r2", "follower", LAGGING_R2_ACK, LEADER_TS))
+    registry.heartbeat(hb("r3", "follower", LAGGING_R3_ACK, LEADER_TS))
+    assert [r.replica_id for r in registry.read_order(SHARD)] == ["r1", "r2", "r3"]
+
+
 def test_read_set_round_robin_even(registry):
     three_replicas(registry)
     picks = Counter(

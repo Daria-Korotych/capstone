@@ -44,6 +44,8 @@ READ_QUORUM = 2
 READS_PER_REPLICA = SPREAD_READS * READ_QUORUM // N
 TOLERANCE = 0.05
 STALE_READS = 3
+FALLBACK_READS = 3  # round-robin over 3 replicas: the dead one is in the first R in 2 of 3
+EXPECTED_FALLBACKS = 2
 POLL_DEADLINE_S = 5.0
 POLL_STEP_S = 0.01
 BAD_URLS = ["", "s1:8000", "ftp://s1", "http://", "not a url", "http://[", "http://:80"]
@@ -296,6 +298,47 @@ async def test_read_quorum_not_reached(cluster):
     assert response.status_code == UNAVAILABLE
     assert response.json() == {"error": "read_quorum_not_reached", "shard": owner}
     assert (await cluster.head(item_url())).status_code == UNAVAILABLE
+
+
+def read_fallbacks(cluster: Cluster, shard: str) -> float:
+    registry = cluster.coordinator.state.metrics_registry
+    return registry.get_sample_value("kv_read_fallbacks_total", {"shard": shard}) or 0.0
+
+
+async def test_read_falls_back_to_next_replica(cluster):
+    assert (await cluster.put(item_url(), json=ITEM_V1)).status_code == CREATED
+    owner = cluster.owner(PK)
+    cluster.stop(replica_id(owner, REPLICA_SUFFIXES[-1]))
+    for _ in range(FALLBACK_READS):
+        response = await cluster.get(item_url())
+        assert response.status_code == OK
+        assert response.json()["name"] == ITEM_V1["name"]
+    assert read_fallbacks(cluster, owner) == EXPECTED_FALLBACKS
+
+
+async def test_read_503_when_replicas_run_out(cluster):
+    owner = cluster.owner(PK)
+    for suffix in REPLICA_SUFFIXES[1:]:
+        cluster.stop(replica_id(owner, suffix))
+    response = await cluster.get(item_url())
+    assert response.status_code == UNAVAILABLE
+    assert response.json() == {"error": "read_quorum_not_reached", "shard": owner}
+    assert read_fallbacks(cluster, owner) == 1  # one replacement fetch for the replica that failed
+
+
+async def test_write_not_retried(cluster):
+    owner = cluster.owner(PK)
+    cluster.stop(replica_id(owner, LEADER_SUFFIX))
+    attempts = []
+
+    async def count(request):
+        attempts.append(request.url)
+
+    cluster.http.event_hooks["request"].append(count)
+    response = await cluster.put(item_url(), json=ITEM_V1)
+    assert response.status_code == UNAVAILABLE
+    assert len(attempts) == 2  # the client's own call to the coordinator + one leader attempt
+    assert sum(host_of(replica_id(owner, LEADER_SUFFIX)) in str(u) for u in attempts) == 1
 
 
 async def test_coordinator_logs_5xx_reason(cluster, caplog):

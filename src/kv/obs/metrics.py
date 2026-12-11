@@ -1,12 +1,17 @@
+from __future__ import annotations
+
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from fastapi import Response
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.exposition import CONTENT_TYPE_LATEST
 
-from kv.coordinator.registry import ReplicaRegistry
 from kv.storage import VersionedStore
+
+if TYPE_CHECKING:
+    from kv.coordinator.registry import ReplicaRegistry
 
 # ADR-0014: 1 ms .. 2.5 s.
 BUCKETS_S = (0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0, 2.5)

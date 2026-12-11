@@ -4,6 +4,7 @@ from collections.abc import Coroutine
 from urllib.parse import quote
 
 import httpx
+from prometheus_client import Counter
 
 from kv.coordinator.errors import ApiError
 from kv.coordinator.registry import ReplicaRecord, ReplicaRegistry
@@ -35,12 +36,18 @@ class ReplicatedBackend:
     """Writes go to the shard leader with W; reads ask R replicas and repair stale ones."""
 
     def __init__(
-        self, registry: ReplicaRegistry, client: httpx.AsyncClient, w: int, r: int
+        self,
+        registry: ReplicaRegistry,
+        client: httpx.AsyncClient,
+        w: int,
+        r: int,
+        read_fallbacks: Counter | None = None,
     ) -> None:
         self._registry = registry
         self._client = client
         self._w = w
         self._r = r
+        self._read_fallbacks = read_fallbacks
         # Strong references: repairs outlive the request and must not be garbage-collected.
         self._repairs: set[asyncio.Task] = set()
 
@@ -104,20 +111,32 @@ class ReplicatedBackend:
         def no_quorum(cause: str) -> ApiError:
             return ApiError(503, "read_quorum_not_reached", shard=shard, cause=cause)
 
-        replicas = self._registry.read_set(shard, self._r)
-        if len(replicas) < self._r:
-            raise no_quorum(f"{len(replicas)}/{self._r} alive replicas")
+        candidates = self._registry.read_order(shard)
+        if len(candidates) < self._r:
+            raise no_quorum(f"{len(candidates)}/{self._r} alive replicas")
         params = {} if sk is None else {"sk": sk}
-        answers = await asyncio.gather(
-            *(self._fetch(self._url(rep, table, pk), params) for rep in replicas)
-        )
-        pairs = list(zip(replicas, answers, strict=True))
-        answered = [(rep, e) for rep, e in pairs if not isinstance(e, Missing)]
+        answered: list[tuple[ReplicaRecord, dict | None]] = []
+        failures: list[str] = []
+        batch = candidates[: self._r]
+        next_candidate = len(batch)
+        while True:
+            answers = await asyncio.gather(
+                *(self._fetch(self._url(rep, table, pk), params) for rep in batch)
+            )
+            for rep, answer in zip(batch, answers, strict=True):
+                if isinstance(answer, Missing):
+                    failures.append(f"{rep.replica_id}: {answer.reason}")
+                else:
+                    answered.append((rep, answer))
+            missing = self._r - len(answered)
+            if missing <= 0 or next_candidate >= len(candidates):
+                break
+            batch = candidates[next_candidate : next_candidate + missing]
+            next_candidate += len(batch)
+            if self._read_fallbacks is not None:
+                self._read_fallbacks.labels(shard).inc(len(batch))
         if len(answered) < self._r:
-            missing = [
-                f"{rep.replica_id}: {e.reason}" for rep, e in pairs if isinstance(e, Missing)
-            ]
-            raise no_quorum(", ".join(missing))
+            raise no_quorum(", ".join(failures))
         winner = max(
             (e for _, e in answered if e is not None),
             key=lambda e: lww_key(Entry.from_json(e)),
