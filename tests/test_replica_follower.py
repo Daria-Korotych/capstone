@@ -131,7 +131,6 @@ def test_invalid_op_rejected_and_log_unchanged(client, tmp_path):
 
 
 FAR_FUTURE_HLC = 1 << 60
-REPAIR_HLC = 200
 HTTP_OK = 200
 
 
@@ -142,7 +141,8 @@ def test_follower_observes_hlc(client):
 
 
 def test_repair_observes_hlc(client):
-    assert (
-        client.post("/internal/repair", json={**entry(1), "hlc": REPAIR_HLC}).status_code == HTTP_OK
-    )
-    assert client.app.state.replica.clock.last >= REPAIR_HLC
+    clock = client.app.state.replica.clock
+    assert clock.last < FAR_FUTURE_HLC
+    repair = {**entry(1), "hlc": FAR_FUTURE_HLC}
+    assert client.post("/internal/repair", json=repair).status_code == HTTP_OK
+    assert clock.last >= FAR_FUTURE_HLC
