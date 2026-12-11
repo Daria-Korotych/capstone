@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: kv
+    http_sd_configs:
+      # Placeholder: entrypoint.sh swaps it for $KV_SD_URL at container start.
+      - url: http://kv-sd.invalid/sd/targets
+        refresh_interval: 30s
