@@ -34,7 +34,7 @@
 
 ## Detection time
 
-heartbeat пропущено → `dead_after_s` 6 с → scrape ≤ 5 с → оцінка правила ≤ 10 с → `for` 15 с ⇒ ≤ ~36 с до Firing. Вимірюється на демо.
+heartbeat пропущено → `dead_after_s` 6 с → scrape ≤ 5 с → оцінка правила ≤ 10 с → `for` 15 с, що при оцінці раз на 10 с означає дві оцінки, 20 с ⇒ ≤ ~41 с до Firing. Виміряно: AWS 36 с, compose 39 с.
 
 ## Risks
 

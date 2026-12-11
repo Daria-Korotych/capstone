@@ -66,17 +66,17 @@
 - **THEN** його немає; він генерується на хості
 
 ### Requirement: Alerts
-Grafana unified alerting SHALL мати 3 правила, видимі в Grafana UI, без сповіщень поза UI: `ReplicaDown` (`kv_replica_up == 0`, `for` 15 с); `HighP99` (p99 будь-якої `op` за 1 хв > 150 мс, `for` 2 хв); `ReplicationLagHigh` (`kv_replica_lag_seconds > 5 and kv_replica_up == 1`, `for` 1 хв). Час детекції «вузол упав» до стану Firing SHALL бути ≤ ~36 с (heartbeat → `dead_after_s` 6 с → scrape ≤ 5 с → оцінка ≤ 10 с → `for` 15 с) і SHALL бути виміряний на демо.
+Grafana unified alerting SHALL мати 3 правила, видимі в Grafana UI, без сповіщень поза UI: `ReplicaDown` (`kv_replica_up == 0`, `for` 15 с); `HighP99` (p99 будь-якої `op` за 1 хв > 150 мс, `for` 2 хв); `ReplicationLagHigh` (`kv_replica_lag_seconds > 5 and kv_replica_up == 1`, `for` 1 хв). Час детекції «вузол упав» до стану Firing SHALL бути ≤ ~41 с (heartbeat → `dead_after_s` 6 с → scrape ≤ 5 с → оцінка ≤ 10 с → `for` 15 с, тобто дві оцінки раз на 10 с, 20 с) і SHALL бути виміряний на демо.
 
 #### Scenario: ReplicaDown fires
 - **GIVEN** працюючий кластер
 - **WHEN** зупинено фоловера
-- **THEN** `ReplicaDown` переходить у Firing за ≤ ~36 с, а після запуску фоловера — у Resolved
+- **THEN** `ReplicaDown` переходить у Firing за ≤ ~41 с, а після запуску фоловера — у Resolved
 
 #### Scenario: ReplicationLagHigh fires
 - **GIVEN** запис під навантаженням
-- **WHEN** фоловер перезапущено з `KV_CATCHUP=false`
-- **THEN** `ReplicationLagHigh` переходить у Firing, а після повернення catch-up — у Resolved
+- **WHEN** трафік лідер → фоловер перерізано (iptables), а heartbeat фоловера триває
+- **THEN** `ReplicationLagHigh` переходить у Firing, а після відновлення трафіку — у Resolved
 
 #### Scenario: HighP99 fires
 - **GIVEN** навантаження 32 потоки

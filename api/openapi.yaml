@@ -3,9 +3,9 @@ info:
   title: kv-store coordinator API
   version: 0.1.0
   description: >-
-    Coordinator API of a light DynamoDB-like key-value store (milestones 2 and 3).
+    Coordinator API of a light DynamoDB-like key-value store (milestones 2 to 4).
     Tables have a partition key and an optional sort key. Key values are strings.
-    Each shard is a replica set of 3 replicas (leader + followers) with configurable quorum W/R set by coordinator env only. /tables/* requires a JWT bearer token with scopes (milestone 4). Out of scope: automatic failover, retries, rebalancing, scans by sort key range.
+    Each shard is a replica set of 3 replicas (leader + followers) with configurable quorum W/R set by coordinator env only. /tables/* requires an Ed25519 JWT bearer token with scopes (milestone 4); versions (ETag) are HLC values and conflicts resolve last-writer-wins; every response carries X-Trace-Id. Out of scope: automatic failover, retries, rebalancing, scans by sort key range.
 servers:
   - url: http://localhost:8080
     description: Coordinator

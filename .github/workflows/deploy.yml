@@ -56,7 +56,7 @@ jobs:
         run: |
           [ -n "$KV_JWT_PUBLIC_KEY" ] || { echo "::error::KV_JWT_PUBLIC_KEY variable is empty: set it to the line printed by scripts/m4/make-keys.sh"; exit 1; }
           [ -n "$KV_JWT_PRIVATE_KEY" ] || { echo "::error::KV_JWT_PRIVATE_KEY secret is empty: set it to ~/.config/kv/jwt-ed25519.pem"; exit 1; }
-      # smoke.sh signs its tokens with kv.tokens.
+      # Verify app signs the smoke tokens with scripts/m4/issue-token.sh, which imports kv.tokens from this package.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
