@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 from kv.hlc import HybridClock
+from kv.obs.metrics import ReplicaMetrics
 from kv.settings import Settings
 from kv.shard.log import Entry, LogGapError, ReplicationLog
 from kv.storage import VersionedStore
@@ -24,11 +25,13 @@ class Replica:
         log: ReplicationLog,
         store: VersionedStore,
         clock: HybridClock | None = None,
+        metrics: ReplicaMetrics | None = None,
     ):
         self.settings = settings
         self.log = log
         self.store = store
         self.clock = clock or HybridClock()
+        self.metrics = metrics
         self.reads = 0
         # Leaders become ready after recovery (Task 5); followers have nothing to recover.
         self.ready = settings.replica_role == "follower"
@@ -81,6 +84,12 @@ class Replica:
                 self.settings.replica_id or "",
             )
             self.apply_entries([entry])
-        if not await self.replicator.replicate(entry, w - 1, self.settings.replicate_timeout_s):
+        started = time.perf_counter()
+        replicated = await self.replicator.replicate(
+            entry, w - 1, self.settings.replicate_timeout_s
+        )
+        if self.metrics:
+            self.metrics.replicate_duration.observe(time.perf_counter() - started)
+        if not replicated:
             raise QuorumNotReached(entry)
         return entry, prior is None or prior.op == "delete"

@@ -1,7 +1,6 @@
 import re
 from pathlib import Path
 
-import pytest
 import yaml
 
 from kv.coordinator.app import create_coordinator_app
@@ -10,7 +9,6 @@ from kv.settings import Settings
 CONTRACT = Path(__file__).parent.parent / "api" / "openapi.yaml"
 HTTP_METHODS = {"get", "put", "post", "delete", "head"}
 PATH_CONVERTER = re.compile(r"\{(\w+):path\}")
-NEW_M4_PATHS = {"/metrics", "/sd/targets"}
 
 
 def operations(paths: dict) -> set[tuple[str, str]]:
@@ -40,13 +38,4 @@ def contract_operations() -> set[tuple[str, str]]:
 
 
 def test_openapi_matches_contract(tmp_path):
-    implemented = {op for op in implemented_operations(tmp_path) if op[0] not in NEW_M4_PATHS}
-    contract = {op for op in contract_operations() if op[0] not in NEW_M4_PATHS}
-    assert implemented == contract
-
-
-@pytest.mark.xfail(strict=True, reason="/metrics and /sd/targets are implemented in M4 task 3")
-def test_openapi_m4_paths_are_implemented(tmp_path):
-    implemented = {op for op in implemented_operations(tmp_path) if op[0] in NEW_M4_PATHS}
-    contract = {op for op in contract_operations() if op[0] in NEW_M4_PATHS}
-    assert implemented == contract
+    assert implemented_operations(tmp_path) == contract_operations()
