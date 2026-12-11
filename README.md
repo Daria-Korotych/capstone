@@ -1,8 +1,8 @@
 # Capstone
 
-A light DynamoDB-like key-value store for Cloud Architectures 2026/27. A coordinator routes table/item requests to 2 in-memory shards via a consistent-hashing ring (Python 3.12 + FastAPI, one Docker image).
+A light DynamoDB-like key-value store for Cloud Architectures 2026/27. A coordinator routes table/item requests to 2 shards via a consistent-hashing ring; each shard is 3 replicas with a leader log and W/R quorum (Python 3.12 + FastAPI, one Docker image).
 Runs on EC2 via CloudFormation in the AWS Academy sandbox; GitHub Actions does CI/CD.
-Docs: [architecture](docs/m2/architecture.md), [API contract](api/openapi.yaml).
+Docs: [architecture M3](docs/m3/architecture.md), [architecture M2](docs/m2/architecture.md), [API contract](api/openapi.yaml).
 
 ## Prerequisites
 
@@ -18,8 +18,11 @@ A sandbox session lasts 3 hours, and project resources do not survive the end of
 ```sh
 docker compose up --build -d
 scripts/smoke.sh http://localhost:8080   # expect SMOKE OK
+scripts/m3/demo-failover.sh              # stale read with R=1, repaired with R=2
 .venv/bin/pytest -q                      # tests
 ```
+
+Compose starts the coordinator and 6 replicas (2 shards × 3). `scripts/m3/set-quorum.sh <W> <R>` restarts only the coordinator with new W/R (default 2/2).
 
 ## Bring it up
 
@@ -28,7 +31,7 @@ scripts/smoke.sh http://localhost:8080   # expect SMOKE OK
 
 ## Deploy
 
-App stack `kv-app` (`infra/app.yaml`), either way:
+App stack `kv-app` (`infra/app.yaml`, 7 instances: coordinator + 6 replicas), either way:
 
 1. CI: `scripts/push-session-creds.sh`, then merge to `main` (deploys automatically) or run the "Deploy" workflow with an image SHA.
 2. Manual: `scripts/deploy-app.sh <Owner> <ImageTag>`
@@ -37,13 +40,16 @@ App stack `kv-app` (`infra/app.yaml`), either way:
 
 ```sh
 scripts/verify-network.sh   # 11 checks, expect 11 PASS
-scripts/verify-app.sh       # 8 checks, expect all PASS
+scripts/verify-app.sh       # app stack checks, expect all PASS
+scripts/m3/demo-failover.sh aws <Owner>   # same demo against kv-app
 scripts/m1/verify-iam.sh    # lints infra/iam.yaml and checks it against the IAM policy simulator, expect all PASS
 ```
 
 ## Benchmark
 
-`scripts/run-bench.sh <Owner>` (needs a deployed `kv-app`; creates and deletes `kv-bench`) writes raw output to `docs/m2/evidence/bench/<timestamp>/`; analysis: [docs/m2/benchmark.md](docs/m2/benchmark.md).
+M3: `scripts/m3/bench.sh` (needs a deployed `kv-app`; runs W2/R2 and the W/R comparison, collects conntrack counts); analysis: [docs/m3/benchmark.md](docs/m3/benchmark.md).
+
+M2: `scripts/run-bench.sh <Owner>` (needs a deployed `kv-app`; creates and deletes `kv-bench`) writes raw output to `docs/m2/evidence/bench/<timestamp>/`; analysis: [docs/m2/benchmark.md](docs/m2/benchmark.md).
 
 ## Network
 
@@ -83,6 +89,15 @@ Read-only access is defined in `infra/iam.yaml`: the `ReadOnlyPolicy` policy and
 ## CI
 
 `.github/workflows/ci.yml` runs ruff, pytest, cfn-lint, OpenAPI and OpenSpec validation, then builds the image and pushes `ghcr.io/daria-korotych/capstone:<sha>` on `main` or manual run (pushes touching only `*.md`, `docs/`, `openspec/` skip CI, so no deploy). After the first push, make the package public once: GitHub → Packages → capstone → Package settings → Change visibility.
+
+## What changed in M3
+
+- Each shard is 3 replicas: fixed leader, append-only log `/data/log.jsonl`, followers apply by offset; W=2 writes, R=2 reads with read repair: [ADR-0010](docs/adr/0010-quorum-n-w-r.md), [ADR-0011](docs/adr/0011-replica-sync.md), [ADR-0012](docs/adr/0012-log-structure-and-ordering.md).
+- Heartbeat every 2 s, dead after 6 s; lag from the leader's `follower_acks`; lagging replicas are skipped for reads: [ADR-0013](docs/adr/0013-replica-topology-and-membership.md).
+- `infra/app.yaml`: 7 EC2 over two AZs, replica-to-replica port 8081, keep-alive pool and conntrack tuning: [architecture](docs/m3/architecture.md), [ADR-0008](docs/adr/0008-compute-and-exposure.md).
+- Benchmark found two bugs (lag measurement, connection churn), both fixed: [docs/m3/benchmark.md](docs/m3/benchmark.md).
+- AI critique: [docs/m3/ai-critique.md](docs/m3/ai-critique.md).
+- OpenSpec change: [openspec/changes/archive/2026-12-11-m3-replication](openspec/changes/archive/2026-12-11-m3-replication).
 
 ## What changed in M2
 
