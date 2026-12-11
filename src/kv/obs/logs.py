@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import re
 import sys
 import time
 import uuid
@@ -12,6 +13,11 @@ from fastapi import FastAPI, Request
 # Log full request URLs at INFO, and a URL carries the key.
 QUIET_LOGGERS = ("httpx", "httpcore")
 TRACE_HEADER = "X-Trace-Id"
+# A client-supplied id is copied into every log line and forwarded to every replica.
+MAX_TRACE_ID_LENGTH = 64
+TRACE_ID_RE = re.compile(rf"[A-Za-z0-9._-]{{1,{MAX_TRACE_ID_LENGTH}}}")
+# uvicorn sets these up before the app loads; their records must reach the JSON handler too.
+UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 PK_HASH_LENGTH = 12
 MS_PER_S = 1000
 SERVER_ERROR = 500
@@ -61,6 +67,10 @@ def configure_logging(level: str = "INFO") -> None:
     root.setLevel(level)
     for name in QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    for name in UVICORN_LOGGERS:
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers = []
+        uvicorn_logger.propagate = True
 
 
 def install_trace_middleware(
@@ -74,7 +84,8 @@ def install_trace_middleware(
 
     @app.middleware("http")
     async def trace(request: Request, call_next):
-        token = trace_id.set(request.headers.get(TRACE_HEADER) or uuid.uuid4().hex)
+        supplied = request.headers.get(TRACE_HEADER, "")
+        token = trace_id.set(supplied if TRACE_ID_RE.fullmatch(supplied) else uuid.uuid4().hex)
         started = time.perf_counter()
         status = SERVER_ERROR
         try:

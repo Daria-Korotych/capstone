@@ -16,6 +16,7 @@ from test_coordinator_replicated import (
 )
 
 from kv.obs.logs import (
+    MAX_TRACE_ID_LENGTH,
     QUIET_LOGGERS,
     TRACE_HEADER,
     JsonFormatter,
@@ -31,6 +32,7 @@ ITEM_ROUTE = "/tables/{table}/items/{pk:path}"
 SPECIAL_PK = "a/b?c#d ключ"
 SECRET_VALUE = "s3cr3t-value"
 SECRET_TOKEN = "tok.en.x"
+SERVER_ERROR = 500
 REQUIRED_FIELDS = {"ts", "level", "logger", "trace_id", "msg"}
 
 
@@ -113,8 +115,11 @@ async def test_trace_id_reaches_leader_and_followers(cluster, capture):
     for suffix in REPLICA_SUFFIXES:
         rid = replica_id(owner, suffix)
         assert any(line.get("replica") == rid for line in traced), rid
-    batches = [line["batch"] for line in traced if "batch" in line]
-    assert batches
+    replicated = [line for line in traced if line["msg"] == "replicate"]
+    assert {line["replica"] for line in replicated} == {
+        replica_id(owner, suffix) for suffix in REPLICA_SUFFIXES[1:]
+    }
+    assert all(line["batch"] == 1 for line in replicated)
 
 
 async def test_logs_have_no_values_pk_or_token(cluster, capture):
@@ -131,3 +136,36 @@ async def test_logs_have_no_values_pk_or_token(cluster, capture):
         assert forbidden not in text
     access = [line for line in capture.parsed() if line.get("route") == ITEM_ROUTE]
     assert access
+
+
+@pytest.mark.parametrize("supplied", ["x" * (MAX_TRACE_ID_LENGTH + 1), "a;b<script>", "a b", ""])
+async def test_invalid_trace_id_is_replaced(cluster, supplied):
+    response = await cluster.get("/health", headers={TRACE_HEADER: supplied})
+    assert GENERATED_TRACE_RE.match(response.headers[TRACE_HEADER])
+
+
+async def test_max_length_trace_id_is_kept(cluster):
+    trace = "a" * MAX_TRACE_ID_LENGTH
+    response = await cluster.get("/health", headers={TRACE_HEADER: trace})
+    assert response.headers[TRACE_HEADER] == trace
+
+
+def test_uvicorn_records_go_through_json_formatter(capture):
+    uvicorn_logger = logging.getLogger("uvicorn.error")
+    uvicorn_logger.addHandler(logging.NullHandler())  # what uvicorn's own dictConfig leaves
+    uvicorn_logger.propagate = False
+    configure_logging()
+    uvicorn_logger.error("boom")
+    assert any(line["logger"] == "uvicorn.error" for line in capture.parsed())
+
+
+async def test_unhandled_exception_does_not_leak_pk(cluster, capture):
+    async def explode(*_args):
+        raise KeyError(SPECIAL_PK)
+
+    cluster.coordinator.state.backend.get = explode
+    url = f"/tables/users/items/{quote(SPECIAL_PK, safe='')}"
+    with pytest.raises(KeyError):
+        await cluster.get(url)
+    assert any(line.get("status") == SERVER_ERROR for line in capture.parsed())
+    assert SPECIAL_PK not in "\n".join(capture.lines)

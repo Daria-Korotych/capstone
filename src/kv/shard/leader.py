@@ -64,7 +64,8 @@ class FollowerLink:
     async def _push(self, entries: list[Entry], trace: str | None) -> None:
         """POST the batch; on a gap, resend from the follower's last offset until it holds all."""
         target = entries[-1].offset
-        headers = {TRACE_HEADER: trace} if trace else {}
+        # Always set, even empty: the request hook must not substitute this task's stale id.
+        headers = {TRACE_HEADER: trace or ""}
         while True:
             resp = await self._client.post(
                 self._target, json={"entries": [e.to_json() for e in entries]}, headers=headers
