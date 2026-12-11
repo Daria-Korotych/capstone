@@ -24,6 +24,7 @@ STATUS_CREATED = 201
 STATUS_NOT_FOUND = 404
 STATUS_BAD_REQUEST = 400
 STATUS_UNAUTHORIZED = 401
+UNKNOWN_401_REASON = "unauthorized"  # HEAD answers carry no body
 STATUS_FORBIDDEN = 403
 STATUS_UNAVAILABLE = 503
 RETRY_STATUSES = {500, 502, 503, 504}
@@ -49,8 +50,11 @@ def refusal(response: httpx.Response, missing_hint: str = "read") -> ToolError:
     """
     body = _json(response)
     status = response.status_code
-    if status in (STATUS_UNAUTHORIZED, STATUS_FORBIDDEN):
-        missing = body.get("missing") or body.get("reason") or missing_hint
+    if status == STATUS_UNAUTHORIZED:
+        reason = body.get("reason") or UNKNOWN_401_REASON
+        return ToolError(f"токен недійсний ({reason}), попроси людину")
+    if status == STATUS_FORBIDDEN:
+        missing = body.get("missing") or missing_hint
         return ToolError(f"токен не має права {missing}, попроси людину")
     if status in RETRY_STATUSES:
         return ToolError(UNAVAILABLE_TEXT)

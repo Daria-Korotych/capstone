@@ -47,6 +47,10 @@ SECRET_PK = "secret-pk-value"
 DOT_PKS = (".", "..")
 BAD_TABLE_NAMES = ("a/b", "..", "", "x" * 65)
 NOT_JSON_BODY = "<html>"
+UNAUTHORIZED = 401
+EXPIRED_REASON = "expired"
+INVALID_TOKEN_TEXT = f"токен недійсний ({EXPIRED_REASON})"
+NO_RIGHT_TEXT = "не має права"
 
 
 def table_def(name: str) -> dict:
@@ -237,6 +241,21 @@ async def test_retryable_5xx_say_retry():
         ) as http:
             text = error_text(await call(build_server(http), "kv_read", table=AGENT_TABLE, pk=PK))
         assert UNAVAILABLE_TEXT in text
+
+
+async def test_401_says_token_invalid_with_reason():
+    def expired(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            UNAUTHORIZED, json={"error": "unauthorized", "reason": EXPIRED_REASON}
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(expired), base_url=COORD_URL
+    ) as http:
+        text = error_text(await call(build_server(http), "kv_read", table=AGENT_TABLE, pk=PK))
+    assert INVALID_TOKEN_TEXT in text
+    assert NO_RIGHT_TEXT not in text
+    assert ASK_HUMAN in text
 
 
 async def test_exists_errors_have_fixed_hints(agent):
