@@ -518,7 +518,7 @@
     },
     {
       "id": 8,
-      "title": "Migration progress: keys copied and skipped",
+      "title": "Migration progress: keys copied and skipped per minute",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -531,7 +531,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (result) (kv_migration_keys_total)",
+          "expr": "sum by (result) (increase(kv_migration_keys_total[1m]))",
           "legendFormat": "{{result}}"
         }
       ],

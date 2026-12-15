@@ -27,9 +27,11 @@ QUERY_REF = "A"
 EXPR_DATASOURCE = "__expr__"
 PANEL_COUNT = 8
 P99_RULE = "HighP99"
-P99_EXPR_SUFFIX = " > 0.15"
 SHARDS_REF, MIGRATION_REF = "B", "C"
+MIGRATION_PANEL = 8
+MIGRATION_RATE_FUNCTIONS = ("increase(", "rate(")
 SLO_LATENCY_S = 0.15
+P99_EXPR_SUFFIX = f" > {SLO_LATENCY_S}"
 SLO_ERROR_RATE = 0.005
 SLO_LAG_S = 5
 COUNTER_SUFFIX = "_total"
@@ -182,3 +184,12 @@ def test_scaling_panel_overlays_shards_on_p99():
     for ref in (SHARDS_REF, MIGRATION_REF):
         assert override_props(panel, ref)["custom.axisPlacement"] == RIGHT_AXIS
         assert override_props(panel, ref)["unit"] == "none"
+        assert override_props(panel, ref)["custom.thresholdsStyle"] == {"mode": "off"}
+    assert override_props(panel, MIGRATION_REF)["max"] == 1
+
+
+def test_migration_panel_shows_a_rate_not_a_cumulative_counter():
+    panel = next(p for p in dashboard()["panels"] if p["id"] == MIGRATION_PANEL)
+    [target] = panel["targets"]
+    assert "kv_migration_keys_total" in target["expr"]
+    assert any(f in target["expr"] for f in MIGRATION_RATE_FUNCTIONS)
