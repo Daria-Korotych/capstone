@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 
-from kv.autoscaler.actions import Actions, Boto3Asg
+from kv.autoscaler.actions import MIGRATION_TIMEOUT_S, READY_TIMEOUT_S, Actions, Boto3Asg
 from kv.autoscaler.policy import Policy, Thresholds
 from kv.autoscaler.prom import p99_ms
 
@@ -32,7 +32,7 @@ LOCK_FILE = Path.home() / ".cache/kv/autoscaler.lock"
 LOG_DIR = Path("docs/m5/evidence")
 INTERVAL_S = 30.0
 REQUEST_TIMEOUT_S = 10.0
-IDLE = "idle"
+IDLE, MIGRATION_FAILED = "idle", "failed"
 
 Log = Callable[[dict], None]
 
@@ -79,11 +79,15 @@ def tick(
     try:
         p99 = p99_ms(prom)
         shards = len(kv.get("/health").raise_for_status().json()["ring"])
-        state = kv.get("/ring").raise_for_status().json()["migration"]["state"]
+        migration = kv.get("/ring").raise_for_status().json()["migration"]
     except (httpx.HTTPError, KeyError, ValueError) as e:  # unknown state is not "low"
+        policy.reset()
         log(entry(None, None, None, f"observe: {type(e).__name__}: {e}", ERROR))
         return True
-    # A failed migration also blocks: it waits for a human (rebalance), not for the policy.
+    state = migration["state"]
+    if state == MIGRATION_FAILED:  # a human decides: rebalance or investigate
+        log(entry(None, p99, shards, f"migration failed: {migration.get('error')}", ERROR))
+        return False
     action = policy.decide(clock(), p99, shards, migrating=state != IDLE)
     if action is None:
         return True
@@ -113,7 +117,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--log-file", type=Path, default=LOG_DIR / f"autoscaler-{stamp}.jsonl")
     p.add_argument("--lock-file", type=Path, default=LOCK_FILE)
     p.add_argument("--interval-s", type=float, default=INTERVAL_S)
-    p.add_argument("--ready-timeout-s", type=float, default=600.0)
+    p.add_argument("--ready-timeout-s", type=float, default=READY_TIMEOUT_S)
+    p.add_argument("--migration-timeout-s", type=float, default=MIGRATION_TIMEOUT_S)
     for f in fields(Thresholds):
         p.add_argument(f"--{f.name.replace('_', '-')}", type=type(f.default), default=f.default)
     return p.parse_args(argv)
@@ -138,7 +143,14 @@ def connect(args: argparse.Namespace) -> tuple[httpx.Client, httpx.Client | None
 
     asg = Boto3Asg(boto3.Session(region_name=env.get("AWS_REGION")))
     names = [n.strip() for n in env["KV_SHARD2_ASGS"].split(",") if n.strip()]
-    return kv, prom, Actions(kv, asg, names, ready_timeout_s=args.ready_timeout_s)
+    actions = Actions(
+        kv,
+        asg,
+        names,
+        ready_timeout_s=args.ready_timeout_s,
+        migration_timeout_s=args.migration_timeout_s,
+    )
+    return kv, prom, actions
 
 
 def file_log(path: Path) -> Log:

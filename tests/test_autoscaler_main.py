@@ -127,3 +127,49 @@ def test_do_exits_2_when_lock_held(tmp_path, monkeypatch):
     assert exit_.value.code == LOCKED_EXIT
     assert actions.calls == []
     assert json.loads(log_file.read_text().splitlines()[-1])["result"] == cli.SKIPPED
+
+
+SERVER_ERROR = 500
+HIGH_MS = 200.0
+ONE_SHARD = 1
+
+
+def test_prometheus_error_skips_tick_and_resets_windows(tmp_path, prom, kv):
+    mock, prom_client = prom
+    mock.get(QUERY_PATH).respond(SERVER_ERROR)
+    t = Thresholds()
+    policy, actions, logged = Policy(t), FakeActions(), []
+    policy.decide(0, HIGH_MS, ONE_SHARD, False)
+    go_on = cli.tick(
+        policy, kv, prom_client, actions, tmp_path / "autoscaler.lock", logged.append, lambda: 1.0
+    )
+    assert go_on
+    assert logged[-1]["result"] == cli.ERROR
+    assert policy.decide(t.up_for_s, HIGH_MS, ONE_SHARD, False) is None
+
+
+def test_loop_stops_on_failed_migration(tmp_path, prom):
+    mock, prom_client = prom
+    mock.get(QUERY_PATH).respond(json=vector(str(P99_S)))
+    failed = {"shards": [SHARD_1], "migration": {"state": "failed", "error": "leader down"}}
+    actions, logged = FakeActions(), []
+    with (
+        respx.mock(base_url=KV_URL) as kv_mock,
+        httpx.Client(base_url=KV_URL) as kv_client,
+    ):
+        kv_mock.get("/health").respond(json={"status": "ok", "ring": [SHARD_1]})
+        kv_mock.get("/ring").respond(json=failed)
+        go_on = cli.tick(
+            Policy(INSTANT), kv_client, prom_client, actions, tmp_path / "lock", logged.append
+        )
+    assert not go_on
+    assert actions.calls == []
+    assert len(logged) == 1
+    assert logged[0]["result"] == cli.ERROR
+    assert "leader down" in logged[0]["reason"]
+
+
+def test_migration_timeout_flag_defaults_to_constant():
+    args = cli.parse(["--loop"])
+    assert args.migration_timeout_s == cli.MIGRATION_TIMEOUT_S
+    assert args.ready_timeout_s < args.migration_timeout_s

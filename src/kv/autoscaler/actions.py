@@ -10,6 +10,8 @@ UP_CAPACITY, DOWN_CAPACITY = 1, 0
 SUSPENDED_PROCESSES = ["ReplaceUnhealthy", "AZRebalance"]
 ACCEPTED, CONFLICT = 202, 409
 IDLE, FAILED = "idle", "failed"
+READY_TIMEOUT_S = 600.0  # shard-2 boot or termination (ADR-0019, until R10 measures it)
+MIGRATION_TIMEOUT_S = 1800.0  # copying keys can outlast an instance boot
 
 
 class ActionFailed(Exception):
@@ -51,20 +53,26 @@ class Actions:
         asg: AsgApi,
         asg_names: Sequence[str],
         shard_id: str = "shard-2",
-        ready_timeout_s: float = 600.0,
+        ready_timeout_s: float = READY_TIMEOUT_S,
+        migration_timeout_s: float = MIGRATION_TIMEOUT_S,
         poll_s: float = 5.0,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.kv, self.asg, self.asg_names, self.shard_id = kv, asg, asg_names, shard_id
-        self.timeout_s, self.poll_s, self.sleep, self.clock = ready_timeout_s, poll_s, sleep, clock
+        self.ready_timeout_s, self.migration_timeout_s = ready_timeout_s, migration_timeout_s
+        self.poll_s, self.sleep, self.clock = poll_s, sleep, clock
 
     def scale_up(self) -> None:
         for name in self.asg_names:
             self.asg.suspend(name)  # a half-finished deploy could have left them active
         for name in self.asg_names:
             self.asg.set_desired(name, UP_CAPACITY)
-        self._wait(self._shard_ready, f"{self.shard_id} has no leader with {REPLICAS} alive")
+        self._wait(
+            self._shard_ready,
+            f"{self.shard_id} has no leader with {REPLICAS} alive",
+            self.ready_timeout_s,
+        )
         shards = self._ring()["shards"]
         self._put_ring([*shards, self.shard_id] if self.shard_id not in shards else shards)
         self._wait_idle()
@@ -77,6 +85,7 @@ class Actions:
         self._wait(
             lambda: sum(self.asg.in_service(n) for n in self.asg_names) == 0,
             f"{self.shard_id} instances still running",
+            self.ready_timeout_s,
         )
         self.kv.delete(f"/shards/{self.shard_id}").raise_for_status()
 
@@ -106,7 +115,9 @@ class Actions:
                 raise ActionFailed(f"PUT /ring {shards}: {r.status_code} {r.text}")
             return True
 
-        self._wait(accepted, f"PUT /ring {shards}: migration still running")
+        self._wait(
+            accepted, f"PUT /ring {shards}: migration still running", self.migration_timeout_s
+        )
 
     def _wait_idle(self) -> None:
         def idle() -> bool:
@@ -115,11 +126,11 @@ class Actions:
                 raise ActionFailed(f"migration failed: {migration.get('error')}")
             return migration["state"] == IDLE
 
-        self._wait(idle, "migration not idle")
+        self._wait(idle, "migration not idle", self.migration_timeout_s)
 
-    def _wait(self, done: Callable[[], bool], reason: str) -> None:
-        deadline = self.clock() + self.timeout_s
+    def _wait(self, done: Callable[[], bool], reason: str, timeout_s: float) -> None:
+        deadline = self.clock() + timeout_s
         while not done():
             if self.clock() >= deadline:
-                raise ActionFailed(f"{reason} after {self.timeout_s:.0f}s")
+                raise ActionFailed(f"{reason} after {timeout_s:.0f}s")
             self.sleep(self.poll_s)

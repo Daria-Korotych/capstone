@@ -7,7 +7,7 @@ from kv.autoscaler.actions import ActionFailed, Actions
 KV_URL = "http://coord:8000"
 ASGS = ("asg-a", "asg-b", "asg-c")
 SHARD_1, SHARD_2 = "shard-1", "shard-2"
-TIMEOUT_S, POLL_S = 60.0, 5.0
+TIMEOUT_S, MIGRATION_TIMEOUT_S, POLL_S = 60.0, 120.0, 5.0
 ACCEPTED, CONFLICT, BAD_REQUEST, NO_CONTENT = 202, 409, 400, 204
 UP, DOWN = 1, 0
 
@@ -83,7 +83,14 @@ def kv():
 
 def actions(client, asg, clock) -> Actions:
     return Actions(
-        client, asg, ASGS, ready_timeout_s=TIMEOUT_S, poll_s=POLL_S, sleep=clock.sleep, clock=clock
+        client,
+        asg,
+        ASGS,
+        ready_timeout_s=TIMEOUT_S,
+        migration_timeout_s=MIGRATION_TIMEOUT_S,
+        poll_s=POLL_S,
+        sleep=clock.sleep,
+        clock=clock,
     )
 
 
@@ -227,3 +234,50 @@ def test_put_ring_bad_request_fails(kv, events, clock):
         actions(client, FakeAsg(events), clock).rebalance()
 
     assert events.count("PUT /ring") == 1
+
+
+def terminated(events: list) -> bool:
+    return any(isinstance(e, tuple) and e[:1] == ("set_desired",) and e[2] == DOWN for e in events)
+
+
+def test_scale_down_idle_timeout_uses_migration_timeout_and_keeps_instances(kv, events, clock):
+    mock, client = kv
+    route(
+        mock,
+        events,
+        "GET",
+        "/ring",
+        httpx.Response(200, json=ring([SHARD_1, SHARD_2])),
+        httpx.Response(200, json=ring([SHARD_1], "running")),
+    )
+    route(mock, events, "PUT", "/ring", httpx.Response(ACCEPTED, json=ring([SHARD_1])))
+
+    with pytest.raises(ActionFailed, match="not idle"):
+        actions(client, FakeAsg(events), clock).scale_down()
+
+    assert clock.now >= MIGRATION_TIMEOUT_S
+    assert not terminated(events)
+
+
+def test_scale_down_conflict_until_deadline_keeps_instances(kv, events, clock):
+    mock, client = kv
+    route(mock, events, "GET", "/ring", httpx.Response(200, json=ring([SHARD_1, SHARD_2])))
+    route(
+        mock, events, "PUT", "/ring", httpx.Response(CONFLICT, json={"error": "migration_running"})
+    )
+
+    with pytest.raises(ActionFailed, match="migration still running"):
+        actions(client, FakeAsg(events), clock).scale_down()
+
+    assert not terminated(events)
+
+
+def test_scale_down_bad_request_keeps_instances(kv, events, clock):
+    mock, client = kv
+    route(mock, events, "GET", "/ring", httpx.Response(200, json=ring([SHARD_1, SHARD_2])))
+    route(mock, events, "PUT", "/ring", httpx.Response(BAD_REQUEST, json={"error": "empty_ring"}))
+
+    with pytest.raises(ActionFailed, match="empty_ring"):
+        actions(client, FakeAsg(events), clock).scale_down()
+
+    assert not terminated(events)
