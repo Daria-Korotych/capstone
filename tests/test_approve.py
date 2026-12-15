@@ -1,13 +1,16 @@
 import json
 import os
 import subprocess
+import sys
 
 import httpx
 import pytest
 import respx
 
+from kv.autoscaler import approve as approve_module
 from kv.autoscaler.approve import (
     STATUS_EXECUTED,
+    STATUS_EXECUTING,
     STATUS_FAILED,
     STATUS_REJECTED,
     approve,
@@ -136,3 +139,53 @@ def test_mismatch_is_printed(tmp_path, prom, capsys):
     write_proposal(tmp_path)
     run_approve(tmp_path, prom[1], "n", Runner())
     assert "MISMATCH" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
+def test_interrupted_prompt_rejects_and_runs_nothing(tmp_path, prom, interrupt):
+    write_proposal(tmp_path)
+    runner = Runner()
+
+    def interrupted(_):
+        raise interrupt
+
+    assert approve(PROPOSAL_ID, interrupted, runner, prom[1], tmp_path) == 0
+    assert runner.calls == []
+    assert stored(tmp_path)["status"] == STATUS_REJECTED
+
+
+def test_main_without_prom_url_exits_cleanly(monkeypatch, capsys):
+    monkeypatch.delenv("KV_PROM_URL", raising=False)
+    monkeypatch.setattr(sys, "argv", ["approve", PROPOSAL_ID])
+    with pytest.raises(SystemExit) as exit_info:
+        approve_module.main()
+    assert exit_info.value.code == "KV_PROM_URL must be set"
+    assert capsys.readouterr().out == ""
+
+
+def test_exactly_20_percent_is_not_a_mismatch(prom):
+    mock, client = prom
+    mock.get(QUERY_PATH).respond(json=vector("12"))
+    assert check_evidence(client, [{"query": QUERY, "value": 10.0}])[0][3] is False
+
+
+def test_file_is_executing_while_run_and_refused_then(tmp_path, prom):
+    write_proposal(tmp_path)
+    seen = []
+
+    def run(argv, **_):
+        seen.append(stored(tmp_path)["status"])
+        assert run_approve(tmp_path, prom[1], "y", Runner()) == 1
+        return subprocess.CompletedProcess(argv, 0)
+
+    run_approve(tmp_path, prom[1], "y", run)
+    assert seen == [STATUS_EXECUTING]
+
+
+def test_save_removes_temp_file_when_dump_fails(tmp_path):
+    path = tmp_path / "p.json"
+    path.write_text("{}")
+    with pytest.raises(ValueError):
+        approve_module.save(path, {"x": float("nan")})
+    assert os.listdir(tmp_path) == ["p.json"]
+    assert path.read_text() == "{}"

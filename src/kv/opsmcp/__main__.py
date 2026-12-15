@@ -4,14 +4,16 @@ from pathlib import Path
 
 import httpx
 
-from kv.opsmcp.server import build_server
+from kv.opsmcp.server import (
+    DEFAULT_PROPOSALS_DIR,
+    GRAFANA_URL_ENV,
+    PROM_URL_ENV,
+    PROPOSALS_DIR_ENV,
+    build_server,
+)
 
-PROM_URL_ENV = "KV_PROM_URL"
-GRAFANA_URL_ENV = "KV_GRAFANA_URL"
 # Optional: a read-only service account, for when anonymous Viewer is refused.
 GRAFANA_TOKEN_ENV = "KV_GRAFANA_TOKEN"
-PROPOSALS_DIR_ENV = "KV_PROPOSALS_DIR"
-DEFAULT_PROPOSALS_DIR = "~/.cache/kv/proposals"
 REQUEST_TIMEOUT_S = 10.0
 
 

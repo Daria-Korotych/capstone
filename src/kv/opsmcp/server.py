@@ -14,6 +14,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 SERVER_NAME = "kv-ops"
+PROM_URL_ENV = "KV_PROM_URL"
+GRAFANA_URL_ENV = "KV_GRAFANA_URL"
+PROPOSALS_DIR_ENV = "KV_PROPOSALS_DIR"
+DEFAULT_PROPOSALS_DIR = "~/.cache/kv/proposals"
 SERVER_LOG_LEVEL = "WARNING"
 QUIETED_LOGGERS = ("mcp", "httpx", "httpcore")
 QUERY_PATH = "/api/v1/query"

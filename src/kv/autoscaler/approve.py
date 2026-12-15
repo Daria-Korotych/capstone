@@ -7,16 +7,19 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 
-from kv.opsmcp.__main__ import DEFAULT_PROPOSALS_DIR, PROM_URL_ENV, PROPOSALS_DIR_ENV
 from kv.opsmcp.server import (
     ACTION_NONE,
     CREATED_AT_FORMAT,
+    DEFAULT_PROPOSALS_DIR,
+    PROM_URL_ENV,
     PROPOSAL_SUFFIX,
+    PROPOSALS_DIR_ENV,
     QUERY_PATH,
     QUERY_TIMEOUT,
     STATUS_PROPOSED,
@@ -27,6 +30,7 @@ MISMATCH_TOLERANCE = 0.2
 TOLERANCE_FLOOR = 1e-9
 REQUEST_TIMEOUT_S = 10.0
 YES = "y"
+STATUS_EXECUTING = "executing"
 STATUS_EXECUTED = "executed"
 STATUS_FAILED = "failed"
 STATUS_REJECTED = "rejected"
@@ -81,9 +85,13 @@ def show_number(value: float | None) -> str:
 
 def save(path: Path, proposal: dict) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=TMP_SUFFIX)
-    with os.fdopen(fd, "w") as file:
-        json.dump(proposal, file, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as file:
+            json.dump(proposal, file, ensure_ascii=False, indent=2, allow_nan=False)
+        os.replace(tmp, path)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(tmp)
 
 
 def approve(
@@ -108,21 +116,31 @@ def approve(
         return EXIT_REFUSED
     action = proposal["action"]
     print(f"action: {action}\nreasoning: {proposal['reasoning']}")
-    if prom is None:
-        prom = httpx.Client(base_url=os.environ[PROM_URL_ENV], timeout=REQUEST_TIMEOUT_S)
-    for query, quoted, live, mismatch in check_evidence(prom, proposal["evidence"]):
+    with ExitStack() as stack:
+        if prom is None:
+            prom = stack.enter_context(
+                httpx.Client(base_url=os.environ[PROM_URL_ENV], timeout=REQUEST_TIMEOUT_S)
+            )
+        rows = check_evidence(prom, proposal["evidence"])
+    for query, quoted, live, mismatch in rows:
         flag = f"  {MISMATCH_MARK}" if mismatch else ""
         print(f"{query}: quoted {show_number(quoted)}, live {show_number(live)}{flag}")
     if action == ACTION_NONE:
         print("action none is never executed")
         return EXIT_OK
-    if ask(PROMPT).strip().lower() != YES:
+    try:
+        answer = ask(PROMPT)
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip().lower() != YES:
         proposal["status"] = STATUS_REJECTED
         save(path, proposal)
         return EXIT_OK
+    # Marked before running so a second approve of the same file is refused while this one executes.
+    proposal.update(approved_by=os.environ.get("USER", ""), status=STATUS_EXECUTING)
+    save(path, proposal)
     code = run([sys.executable, "-m", "kv.autoscaler", "--do", action]).returncode
     proposal.update(
-        approved_by=os.environ.get("USER", ""),
         executed_at=datetime.now(UTC).strftime(CREATED_AT_FORMAT),
         result=code,
         status=STATUS_EXECUTED if code == EXIT_OK else STATUS_FAILED,
@@ -132,10 +150,10 @@ def approve(
 
 
 def main() -> None:
+    if not os.environ.get(PROM_URL_ENV):
+        sys.exit(f"{PROM_URL_ENV} must be set")
     if len(sys.argv) != 2:
-        sys.exit(
-            f"Usage: python -m kv.autoscaler.approve <proposal-id> ({PROM_URL_ENV} must be set)"
-        )
+        sys.exit("Usage: python -m kv.autoscaler.approve <proposal-id>")
     sys.exit(approve(sys.argv[1]))
 
 
