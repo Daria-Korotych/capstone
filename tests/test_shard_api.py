@@ -4,7 +4,8 @@ import pytest
 from cluster import asgi_router
 from fastapi.testclient import TestClient
 
-from kv.settings import Settings
+from kv.ring import RING_KEY_SEPARATOR, HashRing
+from kv.settings import DEFAULT_VERSION, Settings
 from kv.shard.app import create_shard_app
 
 SHARD_ID = "s1"
@@ -16,10 +17,10 @@ NOT_FOUND = {"error": "not_found"}
 TS = 1.0
 
 
-def entry(offset, pk, sk=None):
+def entry(offset, pk, sk=None, op="put"):
     return {
-        "offset": offset, "op": "put", "table": TABLE, "pk": pk, "sk": sk,
-        "item": {"v": offset}, "ts": TS, "hlc": offset, "replica_id": "",
+        "offset": offset, "op": op, "table": TABLE, "pk": pk, "sk": sk,
+        "item": {"v": offset} if op == "put" else None, "ts": TS, "hlc": offset, "replica_id": "",
     }  # fmt: skip
 
 
@@ -82,4 +83,85 @@ def test_health_reports_replica_state(client):
         "last_offset": 1,
         "reads": 0,
         "ready": True,
+        "version": DEFAULT_VERSION,
+    }
+
+
+SCAN_KEYS = 5
+SCAN_PAGE = 2
+SCAN_PAGES = 3
+DELETED_PK = "k2"
+OWN_SHARD = "shard-1"
+OTHER_SHARD = "shard-2"
+PURGE_VNODES = 16
+PURGE_KEYS = 40
+W = 2
+BAD_REQUEST = 400
+CONFLICT = 409
+
+
+@pytest.fixture
+def shard_app(tmp_path):
+    settings = Settings(
+        role="shard",
+        shard_id=OWN_SHARD,
+        replica_id=REPLICA_ID,
+        replica_role="follower",
+        data_dir=tmp_path,
+    )
+    return TestClient(create_shard_app(settings))
+
+
+def test_scan_pages_in_key_order_with_tombstones(client):
+    seed(client, *(entry(i, f"k{i}") for i in range(1, SCAN_KEYS + 1)))
+    seed(client, entry(SCAN_KEYS + 1, DELETED_PK, op="delete"))
+    pages, cursor = [], None
+    while True:
+        params = {"limit": SCAN_PAGE} | ({"after": cursor} if cursor else {})
+        body = client.get("/internal/scan", params=params).json()
+        pages.append(body["entries"])
+        cursor = body["next"]
+        if cursor is None:
+            break
+    scanned = [e for page in pages for e in page]
+    assert len(pages) == SCAN_PAGES
+    assert [e["pk"] for e in scanned] == [f"k{i}" for i in range(1, SCAN_KEYS + 1)]
+    assert {e["pk"]: e["op"] for e in scanned}[DELETED_PK] == "delete"
+
+
+def test_scan_rejects_bad_cursor(client):
+    response = client.get("/internal/scan", params={"after": "not-a-cursor"})
+    assert response.status_code == BAD_REQUEST
+
+
+def test_purge_drops_keys_owned_elsewhere(shard_app):
+    seed(shard_app, *(entry(i, f"k{i}") for i in range(1, PURGE_KEYS + 1)))
+    ring = HashRing(PURGE_VNODES)
+    ring.add(OWN_SHARD)
+    ring.add(OTHER_SHARD)
+    owner = {
+        f"k{i}": ring.node_for(f"{TABLE}{RING_KEY_SEPARATOR}k{i}") for i in range(1, PURGE_KEYS + 1)
+    }
+    elsewhere = [pk for pk, shard in owner.items() if shard == OTHER_SHARD]
+    assert 0 < len(elsewhere) < PURGE_KEYS
+    response = shard_app.post(
+        "/internal/purge", json={"shards": [OWN_SHARD, OTHER_SHARD], "vnodes": PURGE_VNODES}
+    )
+    assert response.json() == {"dropped": len(elsewhere)}
+    for pk, shard in owner.items():
+        assert shard_app.get(url(pk)).status_code == (404 if shard == OTHER_SHARD else 200)
+
+
+def test_import_on_follower_is_409(shard_app):
+    response = shard_app.post(
+        "/internal/import", params={"w": W}, json={"entries": [entry(1, "k1")]}
+    )
+    assert response.status_code == CONFLICT
+    assert response.json() == {"error": "not_leader"}
+
+
+def test_version_endpoint(client):
+    assert client.get("/version").json() == {
+        "version": DEFAULT_VERSION,
+        "built_at": DEFAULT_VERSION,
     }

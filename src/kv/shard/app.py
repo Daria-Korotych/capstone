@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import binascii
+import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -13,6 +16,7 @@ from pydantic import BaseModel
 from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
 from kv.obs.metrics import ReplicaMetrics, metrics_response
+from kv.ring import RING_KEY_SEPARATOR, HashRing
 from kv.settings import Settings
 from kv.shard.follower import follower_tick
 from kv.shard.heartbeat import heartbeat_loop
@@ -27,6 +31,7 @@ log = logging.getLogger(__name__)
 ITEM_PATH = "/internal/items/{table}/{pk:path}"
 LOG_FILE = "log.jsonl"
 DEFAULT_LOG_LIMIT = 1000
+DEFAULT_SCAN_LIMIT = 500
 BAD_REQUEST = 400
 OK = 200
 CREATED = 201
@@ -62,6 +67,25 @@ class EntryBody(BaseModel):
 
 class ReplicateBody(BaseModel):
     entries: list[EntryBody]
+
+
+class PurgeBody(BaseModel):
+    shards: list[str]
+    vnodes: int
+
+
+def encode_cursor(entry: Entry) -> str:
+    raw = json.dumps([entry.table, entry.pk, entry.sk]).encode()
+    return base64.urlsafe_b64encode(raw).decode()
+
+
+def decode_cursor(cursor: str) -> tuple[str, str, str | None]:
+    """Raises ValueError on anything that is not an encoded [table, pk, sk]."""
+    try:
+        table, pk, sk = json.loads(base64.urlsafe_b64decode(cursor))
+    except (binascii.Error, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(cursor) from exc
+    return table, pk, sk
 
 
 def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None) -> FastAPI:
@@ -142,12 +166,17 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             return JSONResponse({"error": "not_found"}, status_code=404)
         return entry.to_json()
 
-    async def write(op, table: str, pk: str, sk: str | None, item: dict | None, w: int):
-        """Returns (entry, is_new) or the error response to send instead."""
+    def not_writable() -> JSONResponse | None:
         if settings.replica_role != "leader":
             return JSONResponse({"error": "not_leader"}, status_code=CONFLICT)
         if not replica.ready:
             return JSONResponse({"error": "leader_recovering"}, status_code=UNAVAILABLE)
+        return None
+
+    async def write(op, table: str, pk: str, sk: str | None, item: dict | None, w: int):
+        """Returns (entry, is_new) or the error response to send instead."""
+        if refusal := not_writable():
+            return refusal
         try:
             return await replica.write(op, table, pk, sk or None, item, w)
         except QuorumNotReached as exc:
@@ -206,6 +235,47 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             return JSONResponse({"error": "bad_limit"}, status_code=BAD_REQUEST)
         return {"entries": [e.to_json() for e in replica.log.read_after(after, limit)]}
 
+    @app.get("/internal/scan")
+    async def scan(
+        after: str | None = None,
+        limit: Annotated[int, Query(ge=1)] = DEFAULT_SCAN_LIMIT,
+    ):
+        try:
+            start = decode_cursor(after) if after else None
+        except ValueError:
+            return JSONResponse({"error": "bad_cursor"}, status_code=BAD_REQUEST)
+        page = replica.store.scan(start, limit)
+        cursor = encode_cursor(page[-1]) if len(page) == limit else None
+        return {"entries": [e.to_json() for e in page], "next": cursor}
+
+    @app.post("/internal/import")
+    async def import_entries(body: ReplicateBody, w: Annotated[int, Query(ge=1)]):
+        if refusal := not_writable():
+            return refusal
+        try:
+            copied, skipped = await replica.import_entries([e.to_entry() for e in body.entries], w)
+        except QuorumNotReached as exc:
+            error = {"error": "write_quorum_not_reached", "version": exc.entry.version}
+            return JSONResponse(error, status_code=UNAVAILABLE)
+        return {"copied": copied, "skipped": skipped}
+
+    @app.post("/internal/purge")
+    async def purge(body: PurgeBody):
+        ring = HashRing(body.vnodes)
+        for shard in body.shards:
+            ring.add(shard)
+
+        def owned(entry: Entry) -> bool:
+            return (
+                ring.node_for(f"{entry.table}{RING_KEY_SEPARATOR}{entry.pk}") == settings.shard_id
+            )
+
+        return {"dropped": replica.store.drop(owned)}
+
+    @app.get("/version")
+    async def version():
+        return {"version": settings.version, "built_at": settings.built_at}
+
     @app.get("/metrics")
     async def prometheus_metrics():
         return metrics_response(metrics_registry)
@@ -222,6 +292,7 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             "last_offset": replica.log.last_offset,
             "reads": replica.reads,
             "ready": replica.ready,
+            "version": settings.version,
         }
 
     return app

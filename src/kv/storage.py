@@ -1,9 +1,15 @@
 import threading
+from collections.abc import Callable
 
 from kv.lww import lww_key
 from kv.shard.log import Entry
 
 Key = tuple[str, str, str | None]
+
+
+def scan_order(key: Key) -> tuple[str, str, str]:
+    table, pk, sk = key
+    return table, pk, sk or ""
 
 
 class InMemoryStore:
@@ -59,3 +65,18 @@ class VersionedStore:
     def live_count(self) -> int:
         with self._lock:
             return sum(1 for e in self._entries.values() if e.op == "put")
+
+    def scan(self, after: Key | None, limit: int) -> list[Entry]:
+        """Up to `limit` entries, tombstones included, in key order strictly after `after`."""
+        with self._lock:
+            keys = sorted(self._entries, key=scan_order)
+            if after is not None:
+                keys = [k for k in keys if scan_order(k) > scan_order(after)]
+            return [self._entries[k] for k in keys[:limit]]
+
+    def drop(self, keep: Callable[[Entry], bool]) -> int:
+        with self._lock:
+            doomed = [k for k, e in self._entries.items() if not keep(e)]
+            for key in doomed:
+                del self._entries[key]
+            return len(doomed)

@@ -1,9 +1,11 @@
 import asyncio
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Literal
 
 from kv.hlc import HybridClock
+from kv.lww import lww_key
 from kv.obs.metrics import ReplicaMetrics
 from kv.settings import Settings
 from kv.shard.log import Entry, LogGapError, ReplicationLog
@@ -93,3 +95,23 @@ class Replica:
         if not replicated:
             raise QuorumNotReached(entry)
         return entry, prior is None or prior.op == "delete"
+
+    async def import_entries(self, entries: Sequence[Entry], w: int) -> tuple[int, int]:
+        """Migration copy: keeps each entry's hlc and replica_id; returns (copied, skipped)."""
+        copied = []
+        async with self._write_lock:
+            for source in entries:
+                current = self.store.get(source.table, source.pk, source.sk)
+                if current is not None and lww_key(source) <= lww_key(current):
+                    continue
+                entry = replace(source, offset=self.log.last_offset + 1)
+                self.apply_entries([entry])
+                copied.append(entry)
+        timeout = self.settings.replicate_timeout_s
+        results = await asyncio.gather(
+            *(self.replicator.replicate(e, w - 1, timeout) for e in copied)
+        )
+        for entry, replicated in zip(copied, results, strict=True):
+            if not replicated:
+                raise QuorumNotReached(entry)
+        return len(copied), len(entries) - len(copied)
