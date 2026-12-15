@@ -54,10 +54,13 @@ def ring(shards: list[str], state: str = "idle", error: str | None = None) -> di
     return {"shards": shards, "previous": None, "migration": {"state": state, "error": error}}
 
 
-def recorder(events: list, label: str, responses: list[httpx.Response]):
+def recorder(events: list, label: str, responses: list[httpx.Response | type[Exception]]):
     def respond(request: httpx.Request) -> httpx.Response:
         events.append(label)
-        return responses.pop(0) if len(responses) > 1 else responses[0]
+        out = responses.pop(0) if len(responses) > 1 else responses[0]
+        if isinstance(out, type):
+            raise out("timed out", request=request)
+        return out
 
     return respond
 
@@ -281,3 +284,75 @@ def test_scale_down_bad_request_keeps_instances(kv, events, clock):
         actions(client, FakeAsg(events), clock).scale_down()
 
     assert not terminated(events)
+
+
+DROP = httpx.ConnectTimeout  # the overloaded coordinator drops or delays a connect
+
+
+def test_scale_up_survives_transport_errors(kv, events, clock):
+    mock, client = kv
+    route(mock, events, "GET", "/shards", DROP, httpx.Response(200, json=[shard(SHARD_2, 3)]))
+    route(
+        mock,
+        events,
+        "GET",
+        "/ring",
+        DROP,
+        httpx.Response(200, json=ring([SHARD_1])),
+        DROP,
+        httpx.Response(200, json=ring([SHARD_1, SHARD_2])),
+    )
+    route(mock, events, "PUT", "/ring", DROP, httpx.Response(ACCEPTED, json=ring([SHARD_1])))
+
+    actions(client, FakeAsg(events), clock).scale_up()
+
+    assert events.count("PUT /ring") == 2
+
+
+def test_scale_down_survives_transport_errors(kv, events, clock):
+    mock, client = kv
+    route(
+        mock,
+        events,
+        "GET",
+        "/ring",
+        DROP,
+        httpx.Response(200, json=ring([SHARD_1, SHARD_2])),
+        DROP,
+        httpx.Response(200, json=ring([SHARD_1])),
+    )
+    route(mock, events, "PUT", "/ring", DROP, httpx.Response(ACCEPTED, json=ring([SHARD_1])))
+    route(mock, events, "DELETE", f"/shards/{SHARD_2}", DROP, httpx.Response(NO_CONTENT))
+
+    actions(client, FakeAsg(events), clock).scale_down()
+
+    assert events.count(f"DELETE /shards/{SHARD_2}") == 2
+    assert terminated(events)
+
+
+@pytest.mark.parametrize("dead", ["GET /ring", "PUT /ring"])
+def test_scale_down_unreachable_coordinator_fails_at_deadline_and_keeps_instances(
+    kv, events, clock, dead
+):
+    mock, client = kv
+    route(mock, events, "GET", "/ring", httpx.Response(200, json=ring([SHARD_1, SHARD_2])))
+    route(mock, events, "PUT", "/ring", httpx.Response(ACCEPTED, json=ring([SHARD_1])))
+    method, path = dead.split()
+    route(mock, events, method, path, DROP)
+
+    with pytest.raises(ActionFailed, match="ConnectTimeout"):
+        actions(client, FakeAsg(events), clock).scale_down()
+
+    assert clock.now >= MIGRATION_TIMEOUT_S
+    assert not terminated(events)
+
+
+def test_scale_up_unreachable_coordinator_fails_at_deadline(kv, events, clock):
+    mock, client = kv
+    route(mock, events, "GET", "/shards", DROP)
+
+    with pytest.raises(ActionFailed, match="ConnectTimeout"):
+        actions(client, FakeAsg(events), clock).scale_up()
+
+    assert clock.now >= TIMEOUT_S
+    assert "PUT /ring" not in events

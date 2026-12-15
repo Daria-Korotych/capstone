@@ -1,3 +1,4 @@
+import logging
 import time
 from collections.abc import Callable, Sequence
 from typing import Protocol
@@ -10,6 +11,7 @@ UP_CAPACITY, DOWN_CAPACITY = 1, 0
 SUSPENDED_PROCESSES = ["ReplaceUnhealthy", "AZRebalance"]
 ACCEPTED, CONFLICT = 202, 409
 IDLE, FAILED = "idle", "failed"
+log = logging.getLogger(__name__)
 READY_TIMEOUT_S = 600.0  # shard-2 boot or termination (ADR-0019, until R10 measures it)
 MIGRATION_TIMEOUT_S = 1800.0  # copying keys can outlast an instance boot
 
@@ -73,12 +75,12 @@ class Actions:
             f"{self.shard_id} has no leader with {REPLICAS} alive",
             self.ready_timeout_s,
         )
-        shards = self._ring()["shards"]
+        shards = self._current()
         self._put_ring([*shards, self.shard_id] if self.shard_id not in shards else shards)
         self._wait_idle()
 
     def scale_down(self) -> None:
-        self._put_ring([s for s in self._ring()["shards"] if s != self.shard_id])
+        self._put_ring([s for s in self._current() if s != self.shard_id])
         self._wait_idle()
         for name in self.asg_names:
             self.asg.set_desired(name, DOWN_CAPACITY)
@@ -87,16 +89,23 @@ class Actions:
             f"{self.shard_id} instances still running",
             self.ready_timeout_s,
         )
-        self.kv.delete(f"/shards/{self.shard_id}").raise_for_status()
+        self._wait(self._delete_shard, f"DELETE /shards/{self.shard_id}", self.ready_timeout_s)
 
     def rebalance(self) -> None:
-        self._put_ring(self._ring()["shards"])
+        self._put_ring(self._current())
         self._wait_idle()
 
     def _ring(self) -> dict:
         r = self.kv.get("/ring")
         r.raise_for_status()
         return r.json()
+
+    def _current(self) -> list[str]:
+        return self._wait(lambda: self._ring()["shards"], "GET /ring", self.migration_timeout_s)
+
+    def _delete_shard(self) -> bool:
+        self.kv.delete(f"/shards/{self.shard_id}").raise_for_status()
+        return True
 
     def _shard_ready(self) -> bool:
         r = self.kv.get("/shards")
@@ -128,9 +137,19 @@ class Actions:
 
         self._wait(idle, "migration not idle", self.migration_timeout_s)
 
-    def _wait(self, done: Callable[[], bool], reason: str, timeout_s: float) -> None:
-        deadline = self.clock() + timeout_s
-        while not done():
+    def _wait[T](self, done: Callable[[], T], reason: str, timeout_s: float) -> T:
+        """Poll until done() is truthy; a transport error is one more failed poll, not a failure."""
+        deadline, last_error = self.clock() + timeout_s, ""
+        while True:
+            try:
+                result = done()
+            except httpx.TransportError as e:  # an overloaded coordinator drops some connects
+                last_error = f" ({type(e).__name__}: {e})"
+                log.warning("%s: %s: %s, retrying", reason, type(e).__name__, e)
+            else:
+                if result:
+                    return result
+                last_error = ""
             if self.clock() >= deadline:
-                raise ActionFailed(f"{reason} after {timeout_s:.0f}s")
+                raise ActionFailed(f"{reason} after {timeout_s:.0f}s{last_error}")
             self.sleep(self.poll_s)
