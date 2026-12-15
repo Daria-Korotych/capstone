@@ -1,0 +1,2 @@
+{"ts": "2026-12-15T22:37:23+00:00", "action": "scale_up", "p99_ms": 604.4186046511674, "shards": 1, "reason": "p99 > 150.0 ms for 120s", "result": "ok"}
+{"ts": "2026-12-15T23:04:35+00:00", "action": "scale_down", "p99_ms": null, "shards": 2, "reason": "p99 < 75.0 ms or no data for 600s", "result": "ok"}

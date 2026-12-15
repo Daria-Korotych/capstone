@@ -1,0 +1,8 @@
+{"ts": "2026-12-15T21:43:41+00:00", "action": "scale_up", "p99_ms": 676.6666666666677, "shards": 1, "reason": "p99 > 150.0 ms for 120s", "result": "ok"}
+{"ts": "2026-12-15T21:47:29+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T21:55:24+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T22:04:21+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T22:12:17+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T22:14:00+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T22:17:15+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T22:19:31+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}

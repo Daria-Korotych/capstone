@@ -1,0 +1,6 @@
+http://10.20.0.70:8081
+{"status":"ok","role":"shard","replica_role":"leader","shard_id":"shard-1","replica_id":"r1","items":105001,"last_offset":107495,"reads":5007,"ready":true,"version":"c6d8bc78d7d7786f3f7228889659542f81d6148b"}
+http://10.20.0.183:8081
+{"status":"ok","role":"shard","replica_role":"follower","shard_id":"shard-1","replica_id":"r2","items":105001,"last_offset":107495,"reads":5007,"ready":true,"version":"c6d8bc78d7d7786f3f7228889659542f81d6148b"}
+http://10.20.1.188:8081
+{"status":"ok","role":"shard","replica_role":"follower","shard_id":"shard-1","replica_id":"r3","items":105001,"last_offset":107495,"reads":5006,"ready":true,"version":"c6d8bc78d7d7786f3f7228889659542f81d6148b"}
