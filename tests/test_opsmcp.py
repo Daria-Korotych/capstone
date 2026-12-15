@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -8,9 +9,14 @@ from mcp import Client
 
 from kv.opsmcp.server import (
     ACTION_NONE,
+    ID_TIME_FORMAT,
     MAX_SERIES,
     PROPOSAL_FIELDS,
+    PROPOSAL_SUFFIX,
+    STATE_OTHER,
     STATUS_PROPOSED,
+    UNTRUSTED_ERROR_PREFIX,
+    UNTRUSTED_NOTE,
     build_server,
 )
 
@@ -44,6 +50,14 @@ ITEMS_1_1, ITEMS_1_2, ITEMS_2_1 = 120, 118, 55
 PROM_ERROR = "parse error at char 3"
 BAD_REQUEST = 400
 UNKNOWN_ACTION = "terminate_all"
+RANGE_QUERY = "kv_request_duration_seconds_bucket[7d]"
+INSTANT_HINT = "max_over_time"
+NO_DATA_QUERY = "kv_missing_metric"
+# JSON has no NaN/inf literals; these strings are what pydantic would otherwise coerce.
+NON_FINITE_VALUES = ("NaN", "inf", "-Infinity")
+NODATA_RULE, NODATA_STATE = "NoTraffic", "nodata"
+OCCUPIED_SECONDS = 5
+SENTINEL = "existing proposal"
 UNAVAILABLE_TEXT = "недоступн"
 
 
@@ -86,6 +100,9 @@ async def test_server_has_exactly_four_tools(server):
     async with Client(server) as client:
         tools = (await client.list_tools()).tools
     assert {tool.name for tool in tools} == TOOLS
+    descriptions = {tool.name: tool.description for tool in tools}
+    for name in ("get_alerts", "query_metrics", "shard_sizes"):
+        assert UNTRUSTED_NOTE in descriptions[name]
     for tool in tools:
         for name, schema in tool.input_schema.get("properties", {}).items():
             assert schema.get("description"), f"{tool.name}.{name}"
@@ -126,6 +143,42 @@ async def test_propose_requires_evidence_for_real_actions(server, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+async def test_propose_writes_missing_value_as_null(server):
+    evidence = [{"query": NO_DATA_QUERY, "value": None}]
+    result = await call(
+        server, "propose_action", action=SCALE_UP, reasoning=REASONING, evidence=evidence
+    )
+    proposal = json.loads(Path(result.structured_content["path"]).read_text())
+    assert proposal["evidence"] == evidence
+
+
+async def test_propose_rejects_non_finite_values(server, tmp_path):
+    for value in NON_FINITE_VALUES:
+        evidence = [{"query": P99_QUERY, "value": value}]
+        result = await call(
+            server, "propose_action", action=SCALE_UP, reasoning=REASONING, evidence=evidence
+        )
+        assert error_text(result)
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_propose_never_overwrites_an_existing_proposal(server, tmp_path):
+    now = datetime.now(UTC)
+    occupied = [
+        tmp_path / f"{(now + timedelta(seconds=s)).strftime(ID_TIME_FORMAT)}-{SCALE_UP}"
+        f"{PROPOSAL_SUFFIX}"
+        for s in range(OCCUPIED_SECONDS)
+    ]
+    for path in occupied:
+        path.write_text(SENTINEL)
+    result = await call(
+        server, "propose_action", action=SCALE_UP, reasoning=REASONING, evidence=EVIDENCE
+    )
+    assert error_text(result)
+    assert all(path.read_text() == SENTINEL for path in occupied)
+    assert sorted(tmp_path.iterdir()) == sorted(occupied)
+
+
 async def test_propose_rejects_unknown_action(server):
     assert (
         await call(server, "propose_action", action=UNKNOWN_ACTION, reasoning=REASONING)
@@ -142,13 +195,25 @@ async def test_query_metrics_truncates_to_50_series(server):
     assert result.structured_content["truncated"] is True
 
 
+async def test_query_metrics_rejects_range_vectors_and_sets_timeout(server):
+    matrix = {
+        "status": "success",
+        "data": {"resultType": "matrix", "result": [{"metric": {}, "values": [[1, "1"]]}]},
+    }
+    with respx.mock:
+        route = respx.get(QUERY_URL).respond(json=matrix)
+        result = await call(server, "query_metrics", promql=RANGE_QUERY)
+    assert INSTANT_HINT in error_text(result)
+    assert route.calls.last.request.url.params["timeout"]
+
+
 async def test_query_metrics_passes_prometheus_error(server):
     with respx.mock:
         respx.get(QUERY_URL).respond(
             BAD_REQUEST, json={"status": "error", "errorType": "bad_data", "error": PROM_ERROR}
         )
         result = await call(server, "query_metrics", promql=P99_QUERY)
-    assert PROM_ERROR in error_text(result)
+    assert UNTRUSTED_ERROR_PREFIX + PROM_ERROR in error_text(result)
 
 
 async def test_unreachable_prometheus_is_a_tool_error(server):
@@ -204,6 +269,13 @@ async def test_get_alerts_maps_grafana_rules(server):
                             ],
                         },
                         {
+                            "name": NODATA_RULE,
+                            "state": NODATA_STATE,
+                            "health": "nodata",
+                            "type": "alerting",
+                            "alerts": [],
+                        },
+                        {
                             "name": QUIET_RULE,
                             "state": "inactive",
                             "health": "ok",
@@ -221,6 +293,13 @@ async def test_get_alerts_maps_grafana_rules(server):
     assert result.structured_content == {
         "alerts": [
             {"name": HIGH_P99, "state": "firing", "labels": SEVERITY_LABELS, "since": FIRING_SINCE},
+            {
+                "name": NODATA_RULE,
+                "state": STATE_OTHER,
+                "raw_state": NODATA_STATE,
+                "labels": {},
+                "since": None,
+            },
             {"name": QUIET_RULE, "state": "normal", "labels": {}, "since": None},
         ]
     }
@@ -241,3 +320,6 @@ def test_mcp_config_gives_ops_server_no_kv_token():
     ops = config["mcpServers"]["kv-ops"]
     assert ops["args"] == ["-m", "kv.opsmcp"]
     assert not any(name.startswith("KV_MCP") for name in ops["env"])
+    for server in config["mcpServers"].values():
+        for name, value in server["env"].items():
+            assert value == f"${{{name}:-}}", name

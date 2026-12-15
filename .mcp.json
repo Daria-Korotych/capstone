@@ -4,16 +4,16 @@
       "command": "python",
       "args": ["-m", "kv.mcp"],
       "env": {
-        "KV_MCP_URL": "${KV_MCP_URL}",
-        "KV_MCP_TOKEN": "${KV_MCP_TOKEN}"
+        "KV_MCP_URL": "${KV_MCP_URL:-}",
+        "KV_MCP_TOKEN": "${KV_MCP_TOKEN:-}"
       }
     },
     "kv-ops": {
       "command": "python",
       "args": ["-m", "kv.opsmcp"],
       "env": {
-        "KV_PROM_URL": "${KV_PROM_URL}",
-        "KV_GRAFANA_URL": "${KV_GRAFANA_URL}",
+        "KV_PROM_URL": "${KV_PROM_URL:-}",
+        "KV_GRAFANA_URL": "${KV_GRAFANA_URL:-}",
         "KV_GRAFANA_TOKEN": "${KV_GRAFANA_TOKEN:-}",
         "KV_PROPOSALS_DIR": "${KV_PROPOSALS_DIR:-}"
       }
