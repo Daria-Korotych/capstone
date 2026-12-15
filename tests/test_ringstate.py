@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from kv.coordinator.ringstate import MigrationRunning, RingState
+from kv.coordinator.ringstate import MigrationNotRunning, MigrationRunning, RingState
 from kv.ring import RING_KEY_SEPARATOR, EmptyRingError, HashRing
 from kv.settings import DEFAULT_VNODES
 
@@ -15,6 +15,14 @@ KEY = f"users{RING_KEY_SEPARATOR}k"
 SAMPLE_KEYS = [f"users{RING_KEY_SEPARATOR}u{i}" for i in range(100)]
 ERROR = "no alive leader for shard-2"
 COPIED, SKIPPED, TOTAL = 3, 2, 5
+
+
+class DiskFull(OSError):
+    pass
+
+
+def failing_save(*_args, **_kwargs):
+    raise DiskFull
 
 
 def ring_at(tmp_path, initial=ONE) -> RingState:
@@ -135,3 +143,38 @@ def test_to_json_shape(tmp_path):
         "error",
     }
     assert json.loads((tmp_path / RING_FILE).read_text()) == body
+
+
+@pytest.mark.parametrize("transition", ["begin", "finish", "fail"])
+def test_failed_save_leaves_memory_unchanged(tmp_path, monkeypatch, transition):
+    ring = ring_at(tmp_path)
+    if transition != "begin":
+        ring.begin(TWO)
+    before = (ring.shards, ring.previous, ring.status, ring.owner(KEY), ring.previous_owner(KEY))
+    monkeypatch.setattr(RingState, "_save", failing_save)
+    actions = {
+        "begin": lambda: ring.begin(TWO),
+        "finish": ring.finish,
+        "fail": lambda: ring.fail(ERROR),
+    }
+    with pytest.raises(DiskFull):
+        actions[transition]()
+    after = (ring.shards, ring.previous, ring.status, ring.owner(KEY), ring.previous_owner(KEY))
+    assert after == before
+
+
+def test_finish_when_idle_raises(tmp_path):
+    with pytest.raises(MigrationNotRunning):
+        ring_at(tmp_path).finish()
+
+
+def test_fail_when_not_running_raises(tmp_path):
+    ring = ring_at(tmp_path)
+    with pytest.raises(MigrationNotRunning):
+        ring.fail(ERROR)
+    ring.begin(TWO)
+    ring.fail(ERROR)
+    with pytest.raises(MigrationNotRunning):
+        ring.fail(ERROR)
+    with pytest.raises(MigrationNotRunning):
+        ring.finish()

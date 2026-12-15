@@ -22,6 +22,7 @@ from kv.shard.app import create_shard_app
 
 METRICS_PATH = "/metrics"
 SD_PATH = "/sd/targets"
+RING_FILE = "ring.json"
 TABLE_DEF = {"name": "users", "partition_key": "user_id"}
 ITEM_URL = "/tables/users/items/u1"
 COORDINATOR_METRICS = (
@@ -89,7 +90,7 @@ def coordinator(tmp_path, registry=None, **overrides) -> TestClient:
         role="coordinator",
         mode="single",
         catalog_path=tmp_path / "c.json",
-        ring_state_path=tmp_path / "ring.json",
+        ring_state_path=tmp_path / RING_FILE,
         **overrides,
     )
     return TestClient(create_coordinator_app(settings, registry=registry))

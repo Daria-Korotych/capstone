@@ -27,6 +27,10 @@ class MigrationRunning(Exception):
     """begin() was called while a migration is still running."""
 
 
+class MigrationNotRunning(Exception):
+    """finish() or fail() was called with no migration running."""
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -41,7 +45,8 @@ def _ring_of(shards: tuple[str, ...], vnodes: int) -> HashRing:
 class RingState:
     """Explicit ring membership (ADR-0020): `shards` routes, `previous` lives while data moves.
 
-    Every state change except `count` is persisted, so a restart sees an unfinished migration.
+    Every state change except `count` is persisted before it takes effect in memory, so a
+    restart sees an unfinished migration and a failed write changes nothing.
     """
 
     def __init__(self, path: Path, initial: tuple[str, ...], vnodes: int) -> None:
@@ -61,11 +66,13 @@ class RingState:
 
     @property
     def shards(self) -> tuple[str, ...]:
-        return self._shards
+        with self._lock:
+            return self._shards
 
     @property
     def previous(self) -> tuple[str, ...] | None:
-        return self._previous
+        with self._lock:
+            return self._previous
 
     @property
     def status(self) -> MigrationStatus:
@@ -87,10 +94,11 @@ class RingState:
                 raise MigrationRunning
             # After a failed migration the old `previous` still holds uncopied keys.
             previous = self._shards if self._previous is None else self._previous
+            status = MigrationStatus(state="running", started_at=_now())
+            self._save(new, previous, status)
             self._previous, self._previous_ring = previous, _ring_of(previous, self._vnodes)
             self._shards, self._ring = new, _ring_of(new, self._vnodes)
-            self._status = MigrationStatus(state="running", started_at=_now())
-            self._save()
+            self._status = status
 
     def count(self, copied: int = 0, skipped: int = 0, total: int = 0) -> None:
         with self._lock:
@@ -100,31 +108,43 @@ class RingState:
 
     def finish(self) -> None:
         with self._lock:
+            status = self._ended(state="idle")
+            self._save(self._shards, None, status)
             self._previous = self._previous_ring = None
-            self._status.state = "idle"
-            self._status.finished_at = _now()
-            self._save()
+            self._status = status
 
     def fail(self, error: str) -> None:
         with self._lock:
-            self._status.state = "failed"
-            self._status.error = error
-            self._status.finished_at = _now()
-            self._save()
+            status = self._ended(state="failed", error=error)
+            self._save(self._shards, self._previous, status)
+            self._status = status
 
     def to_json(self) -> dict:
         with self._lock:
-            return self._json()
+            return _json(self._shards, self._previous, self._status)
 
-    def _json(self) -> dict:
-        return {
-            "shards": list(self._shards),
-            "previous": None if self._previous is None else list(self._previous),
-            "migration": asdict(self._status),
-        }
+    def _ended(self, **changes) -> MigrationStatus:
+        if self._status.state != "running":
+            raise MigrationNotRunning
+        return replace(self._status, finished_at=_now(), **changes)
 
-    def _save(self) -> None:
+    def _save(
+        self, shards: tuple[str, ...], previous: tuple[str, ...] | None, status: MigrationStatus
+    ) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_name(self._path.name + TMP_SUFFIX)
-        tmp.write_text(json.dumps(self._json()))
+        with tmp.open("w") as f:
+            json.dump(_json(shards, previous, status), f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self._path)
+
+
+def _json(
+    shards: tuple[str, ...], previous: tuple[str, ...] | None, status: MigrationStatus
+) -> dict:
+    return {
+        "shards": list(shards),
+        "previous": None if previous is None else list(previous),
+        "migration": asdict(status),
+    }
