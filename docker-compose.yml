@@ -15,6 +15,7 @@ services:
       KV_ROLE: coordinator
       KV_MODE: sharded
       KV_ADVERTISE_URL: http://coordinator:8080
+      KV_RING_SHARDS: shard-1,shard-2
       KV_N: "3"
       KV_W: ${KV_W:-2}
       KV_R: ${KV_R:-2}
