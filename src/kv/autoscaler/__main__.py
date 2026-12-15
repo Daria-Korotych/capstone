@@ -10,6 +10,7 @@ Env: KV_URL, KV_TOKEN (scripts/m4/issue-token.sh autoscaler admin "*" 10800), KV
 import argparse
 import fcntl
 import json
+import logging
 import os
 import sys
 import time
@@ -32,9 +33,13 @@ LOCK_FILE = Path.home() / ".cache/kv/autoscaler.lock"
 LOG_DIR = Path("docs/m5/evidence")
 INTERVAL_S = 30.0
 REQUEST_TIMEOUT_S = 10.0
+# The coordinator drops a laptop connect every few minutes even when idle (sandbox, M5):
+# one dropped connect must not reset a 10-minute window.
+OBSERVE_ATTEMPTS, OBSERVE_RETRY_S = 3, 2.0
 IDLE, MIGRATION_FAILED = "idle", "failed"
 
 Log = Callable[[dict], None]
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -66,6 +71,25 @@ def entry(action, p99, shards, reason, result) -> dict:
     return dict(ts=ts, action=action, p99_ms=p99, shards=shards, reason=reason, result=result)
 
 
+def observe_once(kv: httpx.Client, prom: httpx.Client) -> tuple[float | None, int, dict]:
+    p99 = p99_ms(prom)
+    shards = len(kv.get("/health").raise_for_status().json()["ring"])
+    return p99, shards, kv.get("/ring").raise_for_status().json()["migration"]
+
+
+def observe(
+    kv: httpx.Client, prom: httpx.Client, sleep: Callable[[float], None]
+) -> tuple[float | None, int, dict]:
+    """p99, ring size and migration; a transport error is retried, anything else raises."""
+    for attempt in range(1, OBSERVE_ATTEMPTS):
+        try:
+            return observe_once(kv, prom)
+        except httpx.TransportError as e:
+            logger.warning("observe: %s: %s, retry %d", type(e).__name__, e, attempt)
+            sleep(OBSERVE_RETRY_S)
+    return observe_once(kv, prom)
+
+
 def tick(
     policy: Policy,
     kv: httpx.Client,
@@ -74,12 +98,11 @@ def tick(
     lock: Path,
     log: Log,
     clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
     """One observation and at most one action; False means stop and wait for a human."""
     try:
-        p99 = p99_ms(prom)
-        shards = len(kv.get("/health").raise_for_status().json()["ring"])
-        migration = kv.get("/ring").raise_for_status().json()["migration"]
+        p99, shards, migration = observe(kv, prom, sleep)
     except (httpx.HTTPError, KeyError, ValueError) as e:  # unknown state is not "low"
         policy.reset()
         log(entry(None, None, None, f"observe: {type(e).__name__}: {e}", ERROR))

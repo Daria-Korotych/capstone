@@ -145,6 +145,7 @@ def test_prometheus_error_skips_tick_and_resets_windows(tmp_path, prom, kv):
     )
     assert go_on
     assert logged[-1]["result"] == cli.ERROR
+    assert mock.calls.call_count == 1  # an HTTP status error is not transient: no retry
     assert policy.decide(t.up_for_s, HIGH_MS, ONE_SHARD, False) is None
 
 
@@ -173,3 +174,51 @@ def test_migration_timeout_flag_defaults_to_constant():
     args = cli.parse(["--loop"])
     assert args.migration_timeout_s == cli.MIGRATION_TIMEOUT_S
     assert args.ready_timeout_s < args.migration_timeout_s
+
+
+def test_transient_observe_error_is_retried_without_reset(tmp_path, prom, kv):
+    mock, prom_client = prom
+    mock.get(QUERY_PATH).side_effect = [
+        httpx.ConnectTimeout("timed out"),
+        httpx.Response(200, json=vector(str(P99_S))),
+    ]
+    t = Thresholds()
+    policy, actions, logged, pauses = Policy(t), FakeActions(), [], []
+    policy.decide(0, HIGH_MS, ONE_SHARD, False)
+    go_on = cli.tick(
+        policy,
+        kv,
+        prom_client,
+        actions,
+        tmp_path / "autoscaler.lock",
+        logged.append,
+        lambda: t.up_for_s,
+        sleep=pauses.append,
+    )
+    assert go_on
+    assert actions.calls == ["scale_up"]  # the window kept counting across the retry
+    assert pauses == [cli.OBSERVE_RETRY_S]
+
+
+def test_observe_fails_after_all_attempts_and_resets(tmp_path, prom, kv):
+    mock, prom_client = prom
+    mock.get(QUERY_PATH).side_effect = httpx.ConnectTimeout("timed out")
+    t = Thresholds()
+    policy, actions, logged, pauses = Policy(t), FakeActions(), [], []
+    policy.decide(0, HIGH_MS, ONE_SHARD, False)
+    go_on = cli.tick(
+        policy,
+        kv,
+        prom_client,
+        actions,
+        tmp_path / "autoscaler.lock",
+        logged.append,
+        lambda: t.up_for_s,
+        sleep=pauses.append,
+    )
+    assert go_on
+    assert mock.calls.call_count == cli.OBSERVE_ATTEMPTS
+    assert len(pauses) == cli.OBSERVE_ATTEMPTS - 1
+    assert logged[-1]["result"] == cli.ERROR
+    assert actions.calls == []
+    assert policy.decide(t.up_for_s, HIGH_MS, ONE_SHARD, False) is None
