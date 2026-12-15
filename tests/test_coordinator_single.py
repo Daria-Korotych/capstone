@@ -22,6 +22,7 @@ UNKNOWN_TABLE = "nope"
 UNKNOWN_URL = f"/tables/{UNKNOWN_TABLE}/items/u1"
 EMPTY_PK_URL = "/tables/users/items/"
 OTHER_PARTITION_KEY = "other"
+VERSION_HEADERS = ("ETag", "X-Kv-Written-At")
 
 
 def make_client(tmp_path) -> TestClient:
@@ -140,3 +141,13 @@ def test_empty_pk_400(client):
 
 def test_same_partition_and_sort_key_400(client):
     assert client.post("/tables", json=SAME_KEYS_TABLE).status_code == 400
+
+
+def test_single_mode_has_no_version_headers(client):
+    responses = [
+        client.put(USERS_URL, json=ITEM_BODY),
+        client.get(USERS_URL),
+        client.delete(USERS_URL),
+    ]
+    for response in responses:
+        assert not any(h in response.headers for h in VERSION_HEADERS)

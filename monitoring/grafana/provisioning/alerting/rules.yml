@@ -1,0 +1,77 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: kv
+    folder: kv
+    interval: 10s
+    rules:
+      - uid: kv-replica-down
+        title: ReplicaDown
+        condition: C
+        for: 15s
+        noDataState: OK
+        execErrState: OK
+        labels:
+          severity: page
+        annotations:
+          summary: Replica {{ $labels.shard }}/{{ $labels.replica }} stopped heartbeating
+        # The expression keeps only down replicas, whose sample value is 0.
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, instant: true, expr: "kv_replica_up == 0"}
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: B, conditions: [{evaluator: {type: lt, params: [1]}}]}
+      - uid: kv-high-p99
+        title: HighP99
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: OK
+        labels:
+          severity: ticket
+        annotations:
+          summary: p99 of {{ $labels.op }} is above the 150 ms SLO
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: histogram_quantile(0.99, sum by (op, le) (rate(kv_request_duration_seconds_bucket[1m]))) > 0.15
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: B, conditions: [{evaluator: {type: gt, params: [0]}}]}
+      - uid: kv-replication-lag-high
+        title: ReplicationLagHigh
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: OK
+        labels:
+          severity: ticket
+        annotations:
+          summary: Replica {{ $labels.shard }}/{{ $labels.replica }} is more than 5 s behind its leader
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: kv_replica_lag_seconds > 5 and kv_replica_up == 1
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: B, conditions: [{evaluator: {type: gt, params: [0]}}]}

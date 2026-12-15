@@ -19,7 +19,7 @@ TS = 1.0
 def entry(offset, pk, sk=None):
     return {
         "offset": offset, "op": "put", "table": TABLE, "pk": pk, "sk": sk,
-        "item": {"v": offset}, "ts": TS,
+        "item": {"v": offset}, "ts": TS, "hlc": offset, "replica_id": "",
     }  # fmt: skip
 
 

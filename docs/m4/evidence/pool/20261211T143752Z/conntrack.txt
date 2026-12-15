@@ -1,0 +1,27 @@
+pool 20 coordinator -> replicas: ESTABLISHED=20 TIME_WAIT=2098
+pool 20 coordinator nf_conntrack count/max: 1216/131072
+pool 20 kv-dev-coordinator table_full=0
+pool 20 kv-dev-shard-1-r1 table_full=0
+pool 20 kv-dev-shard-1-r2 table_full=0
+pool 20 kv-dev-shard-1-r3 table_full=0
+pool 20 kv-dev-shard-2-r1 table_full=0
+pool 20 kv-dev-shard-2-r2 table_full=0
+pool 20 kv-dev-shard-2-r3 table_full=0
+pool 40 coordinator -> replicas: ESTABLISHED=22 TIME_WAIT=0
+pool 40 coordinator nf_conntrack count/max: 128/131072
+pool 40 kv-dev-coordinator table_full=0
+pool 40 kv-dev-shard-1-r1 table_full=0
+pool 40 kv-dev-shard-1-r2 table_full=0
+pool 40 kv-dev-shard-1-r3 table_full=0
+pool 40 kv-dev-shard-2-r1 table_full=0
+pool 40 kv-dev-shard-2-r2 table_full=0
+pool 40 kv-dev-shard-2-r3 table_full=0
+pool 128 coordinator -> replicas: ESTABLISHED=22 TIME_WAIT=0
+pool 128 coordinator nf_conntrack count/max: 124/131072
+pool 128 kv-dev-coordinator table_full=0
+pool 128 kv-dev-shard-1-r1 table_full=0
+pool 128 kv-dev-shard-1-r2 table_full=0
+pool 128 kv-dev-shard-1-r3 table_full=0
+pool 128 kv-dev-shard-2-r1 table_full=0
+pool 128 kv-dev-shard-2-r2 table_full=0
+pool 128 kv-dev-shard-2-r3 table_full=0

@@ -41,10 +41,11 @@ def test_invalid_mode_raises():
         load_settings({"KV_ROLE": "shard", "KV_MODE": "bogus"})
 
 
-def test_numeric_env_parsed():
+def test_numeric_env_parsed(public_key_b64):
     s = load_settings(
         {
             "KV_ROLE": "coordinator",
+            "KV_JWT_PUBLIC_KEY": public_key_b64,
             "KV_VNODES": str(CUSTOM_VNODES),
             "KV_READ_TIMEOUT_S": str(CUSTOM_READ_TIMEOUT_S),
         }

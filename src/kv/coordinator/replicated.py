@@ -4,10 +4,13 @@ from collections.abc import Coroutine
 from urllib.parse import quote
 
 import httpx
+from prometheus_client import Counter
 
 from kv.coordinator.errors import ApiError
 from kv.coordinator.registry import ReplicaRecord, ReplicaRegistry
+from kv.lww import lww_key
 from kv.ring import EmptyRingError
+from kv.shard.log import Entry
 
 log = logging.getLogger(__name__)
 
@@ -19,6 +22,7 @@ STATUS_CREATED = 201
 STATUS_NOT_FOUND = 404
 STATUS_NOT_LEADER = 409
 STATUS_UNAVAILABLE = 503
+ETAG_HEADER = "ETag"
 STATUS_ERROR_FLOOR = 400  # any other 4xx/5xx means the internal contract is broken
 
 
@@ -33,27 +37,41 @@ class ReplicatedBackend:
     """Writes go to the shard leader with W; reads ask R replicas and repair stale ones."""
 
     def __init__(
-        self, registry: ReplicaRegistry, client: httpx.AsyncClient, w: int, r: int
+        self,
+        registry: ReplicaRegistry,
+        client: httpx.AsyncClient,
+        w: int,
+        r: int,
+        read_fallbacks: Counter | None = None,
     ) -> None:
         self._registry = registry
         self._client = client
         self._w = w
         self._r = r
+        self._read_fallbacks = read_fallbacks
         # Strong references: repairs outlive the request and must not be garbage-collected.
         self._repairs: set[asyncio.Task] = set()
 
-    async def put(self, table: str, pk: str, sk: str | None, item: dict) -> bool:
-        return (await self._write("PUT", table, pk, sk, json=item)).status_code == STATUS_CREATED
+    async def put(self, table: str, pk: str, sk: str | None, item: dict) -> tuple[bool, int | None]:
+        response = await self._write("PUT", table, pk, sk, json=item)
+        return response.status_code == STATUS_CREATED, self._version(response)
 
-    async def delete(self, table: str, pk: str, sk: str | None) -> None:
-        await self._write("DELETE", table, pk, sk)
+    async def delete(self, table: str, pk: str, sk: str | None) -> int | None:
+        return self._version(await self._write("DELETE", table, pk, sk))
 
-    async def get(self, table: str, pk: str, sk: str | None) -> dict | None:
+    async def get(self, table: str, pk: str, sk: str | None) -> tuple[dict, int | None] | None:
         winner = await self._read(table, pk, sk)
-        return None if winner is None or winner["op"] == "delete" else winner["item"]
+        if winner is None or winner["op"] == "delete":
+            return None
+        return winner["item"], Entry.from_json(winner).hlc
 
     async def exists(self, table: str, pk: str, sk: str | None) -> bool:
         return await self.get(table, pk, sk) is not None
+
+    @staticmethod
+    def _version(response: httpx.Response) -> int | None:
+        etag = response.headers.get(ETAG_HEADER)
+        return None if etag is None else int(etag.strip('"'))
 
     async def drain(self) -> None:
         await asyncio.gather(*self._repairs)
@@ -96,32 +114,47 @@ class ReplicatedBackend:
         return response
 
     async def _read(self, table: str, pk: str, sk: str | None) -> dict | None:
-        """The highest-version entry among R answers (tombstones included), or None."""
+        """The LWW-winning entry among R answers (tombstones included), or None."""
         shard = self._shard(table, pk)
 
         def no_quorum(cause: str) -> ApiError:
             return ApiError(503, "read_quorum_not_reached", shard=shard, cause=cause)
 
-        replicas = self._registry.read_set(shard, self._r)
-        if len(replicas) < self._r:
-            raise no_quorum(f"{len(replicas)}/{self._r} alive replicas")
+        candidates = self._registry.read_order(shard)
+        if len(candidates) < self._r:
+            raise no_quorum(f"{len(candidates)}/{self._r} alive replicas")
         params = {} if sk is None else {"sk": sk}
-        answers = await asyncio.gather(
-            *(self._fetch(self._url(rep, table, pk), params) for rep in replicas)
-        )
-        pairs = list(zip(replicas, answers, strict=True))
-        answered = [(rep, e) for rep, e in pairs if not isinstance(e, Missing)]
+        answered: list[tuple[ReplicaRecord, dict | None]] = []
+        failures: list[str] = []
+        batch = candidates[: self._r]
+        next_candidate = len(batch)
+        while True:
+            answers = await asyncio.gather(
+                *(self._fetch(self._url(rep, table, pk), params) for rep in batch)
+            )
+            for rep, answer in zip(batch, answers, strict=True):
+                if isinstance(answer, Missing):
+                    failures.append(f"{rep.replica_id}: {answer.reason}")
+                else:
+                    answered.append((rep, answer))
+            missing = self._r - len(answered)
+            if missing <= 0 or next_candidate >= len(candidates):
+                break
+            batch = candidates[next_candidate : next_candidate + missing]
+            next_candidate += len(batch)
+            if self._read_fallbacks is not None:
+                self._read_fallbacks.labels(shard).inc(len(batch))
         if len(answered) < self._r:
-            missing = [
-                f"{rep.replica_id}: {e.reason}" for rep, e in pairs if isinstance(e, Missing)
-            ]
-            raise no_quorum(", ".join(missing))
+            raise no_quorum(", ".join(failures))
         winner = max(
-            (e for _, e in answered if e is not None), key=lambda e: e["version"], default=None
+            (e for _, e in answered if e is not None),
+            key=lambda e: lww_key(Entry.from_json(e)),
+            default=None,
         )
         if winner is not None:
+            winning_key = lww_key(Entry.from_json(winner))
             for rep, entry in answered:
-                if (0 if entry is None else entry["version"]) < winner["version"]:
+                if entry is None or lww_key(Entry.from_json(entry)) < winning_key:
                     self._spawn(self._repair(rep, winner))
         return winner
 

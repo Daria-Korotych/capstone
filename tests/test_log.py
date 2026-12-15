@@ -4,11 +4,12 @@ from kv.shard.log import Entry, LogCorruptError, LogGapError, ReplicationLog
 
 BASE_TS = 1000.0
 SPECIAL_PK = "a/b?c#d %25 ключ"
+LARGE_HLC = 117_767_496_374_157_312
 PARTIAL_LINE = b'{"offset": 3, "op'
 
 
 def make(offset: int, pk: str = "k") -> Entry:
-    return Entry(offset, "put", "t", pk, None, {"v": offset}, BASE_TS + offset)
+    return Entry(offset, "put", "t", pk, None, {"v": offset}, BASE_TS + offset, offset, "")
 
 
 def new_log(tmp_path) -> ReplicationLog:
@@ -69,10 +70,15 @@ def test_special_pk_survives_log(tmp_path):
 
 
 def test_version_and_json():
-    e = make(7)
-    assert e.version == 7
-    assert e.to_json()["version"] == 7
+    e = Entry(7, "put", "t", "k", None, {"v": 7}, BASE_TS, LARGE_HLC, "r1")
+    assert e.to_json()["version"] == LARGE_HLC
     assert Entry.from_json(e.to_json()) == e
+
+
+def test_m3_entry_without_hlc_loads():
+    m3 = {"offset": 4, "op": "put", "table": "t", "pk": "k", "item": {}, "ts": BASE_TS}
+    e = Entry.from_json(m3)
+    assert (e.hlc, e.replica_id) == (4, "")
 
 
 MULTIBYTE_PK = "ключ😀"

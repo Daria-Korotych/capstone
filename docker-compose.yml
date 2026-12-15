@@ -14,9 +14,11 @@ services:
     environment:
       KV_ROLE: coordinator
       KV_MODE: sharded
+      KV_ADVERTISE_URL: http://coordinator:8080
       KV_N: "3"
       KV_W: ${KV_W:-2}
       KV_R: ${KV_R:-2}
+      KV_JWT_PUBLIC_KEY: ${KV_JWT_PUBLIC_KEY:?set KV_JWT_PUBLIC_KEY (printed by scripts/m4/make-keys.sh)}
     ports:
       - "8080:8080"
     volumes:
@@ -101,7 +103,50 @@ services:
     volumes:
       - shard-2-r3-data:/data
 
+  prometheus:
+    build: monitoring/prometheus
+    environment:
+      KV_SD_URL: http://coordinator:8080/sd/targets
+    ports:
+      - "9090:9090"
+    volumes:
+      - prometheus-data:/prometheus
+    depends_on:
+      - coordinator
+
+  # Writes a random admin password into a volume once; read it with
+  # `docker compose exec grafana cat /run/grafana-admin`. Never in git.
+  grafana-admin-init:
+    image: busybox:1.37
+    command:
+      - sh
+      - -c
+      - '[ -s /out/password ] || head -c 18 /dev/urandom | base64 > /out/password; chmod 644 /out/password'
+    volumes:
+      - grafana-admin:/out
+
+  grafana:
+    build: monitoring/grafana
+    environment:
+      KV_PROMETHEUS_URL: http://prometheus:9090
+    ports:
+      - "3000:3000"
+    volumes:
+      - type: volume
+        source: grafana-admin
+        target: /run/grafana-admin
+        volume:
+          subpath: password
+        read_only: true
+    depends_on:
+      grafana-admin-init:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+
 volumes:
+  prometheus-data:
+  grafana-admin:
   catalog:
   shard-1-r1-data:
   shard-1-r2-data:

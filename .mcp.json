@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "kv": {
+      "command": "python",
+      "args": ["-m", "kv.mcp"],
+      "env": {
+        "KV_MCP_URL": "${KV_MCP_URL}",
+        "KV_MCP_TOKEN": "${KV_MCP_TOKEN}"
+      }
+    }
+  }
+}

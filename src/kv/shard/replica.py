@@ -3,6 +3,8 @@ import time
 from collections.abc import Sequence
 from typing import Literal
 
+from kv.hlc import HybridClock
+from kv.obs.metrics import ReplicaMetrics
 from kv.settings import Settings
 from kv.shard.log import Entry, LogGapError, ReplicationLog
 from kv.storage import VersionedStore
@@ -17,10 +19,19 @@ class QuorumNotReached(Exception):
 class Replica:
     """A shard replica: durable log plus the versioned state built from it."""
 
-    def __init__(self, settings: Settings, log: ReplicationLog, store: VersionedStore):
+    def __init__(
+        self,
+        settings: Settings,
+        log: ReplicationLog,
+        store: VersionedStore,
+        clock: HybridClock | None = None,
+        metrics: ReplicaMetrics | None = None,
+    ):
         self.settings = settings
         self.log = log
         self.store = store
+        self.clock = clock or HybridClock()
+        self.metrics = metrics
         self.reads = 0
         # Leaders become ready after recovery (Task 5); followers have nothing to recover.
         self.ready = settings.replica_role == "follower"
@@ -30,6 +41,7 @@ class Replica:
 
     def load(self) -> None:
         for entry in self.log.load():
+            self.clock.observe(entry.hlc)
             self.store.apply(entry)
 
     def apply_entries(self, entries: Sequence[Entry]) -> int:
@@ -39,11 +51,13 @@ class Replica:
             raise LogGapError(self.log.last_offset)
         self.log.append(fresh)
         for entry in fresh:
+            self.clock.observe(entry.hlc)
             self.store.apply(entry)
         return self.log.last_offset
 
     def repair(self, entry: Entry) -> bool:
         """Read repair: update state only; the log stays a pure copy of the leader's."""
+        self.clock.observe(entry.hlc)
         return self.store.apply(entry)
 
     async def write(
@@ -58,8 +72,24 @@ class Replica:
         """Leader write: the entry is visible locally before the quorum answers (spec R3)."""
         async with self._write_lock:
             prior = self.store.get(table, pk, sk)
-            entry = Entry(self.log.last_offset + 1, op, table, pk, sk, item, time.time())
+            entry = Entry(
+                self.log.last_offset + 1,
+                op,
+                table,
+                pk,
+                sk,
+                item,
+                time.time(),
+                self.clock.tick(),
+                self.settings.replica_id or "",
+            )
             self.apply_entries([entry])
-        if not await self.replicator.replicate(entry, w - 1, self.settings.replicate_timeout_s):
+        started = time.perf_counter()
+        replicated = await self.replicator.replicate(
+            entry, w - 1, self.settings.replicate_timeout_s
+        )
+        if self.metrics:
+            self.metrics.replicate_duration.observe(time.perf_counter() - started)
+        if not replicated:
             raise QuorumNotReached(entry)
         return entry, prior is None or prior.op == "delete"

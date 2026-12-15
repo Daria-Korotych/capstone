@@ -8,6 +8,7 @@ OWNER=$1
 IMAGE_TAG=$2
 CI_CIDR=${3:-}
 STACK=kv-app
+[ -n "${KV_JWT_PUBLIC_KEY:-}" ] || { echo "KV_JWT_PUBLIC_KEY is not set: use the line printed by scripts/m4/make-keys.sh" >&2; exit 1; }
 "$DIR/check-session.sh" >/dev/null
 
 if [ -z "${OPERATOR_CIDR:-}" ]; then
@@ -28,7 +29,8 @@ fi
 aws cloudformation deploy --region "$AWS_REGION" --stack-name "$STACK" \
   --template-file "$DIR/../infra/app.yaml" \
   --parameter-overrides ImageTag="$IMAGE_TAG" OperatorCidr="$OPERATOR_CIDR" CiCidr="$CI_CIDR" Owner="$OWNER" \
-  --tags Project=capstone-kv Milestone=m3 Owner="$OWNER" Environment=dev \
+    JwtPublicKey="$KV_JWT_PUBLIC_KEY" \
+  --tags Project=capstone-kv Milestone=m4 Owner="$OWNER" Environment=dev \
   --no-fail-on-empty-changeset
 
 aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \

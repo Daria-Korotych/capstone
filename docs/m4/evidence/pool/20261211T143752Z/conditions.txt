@@ -1,0 +1,4 @@
+time_utc: 2026-12-11T14:56:20Z
+kv_app_image_tag: 2425206b6dbd15b132373710da254364f3dfdc87
+workload: m2-a operationcount=40000 threads=8 32 pool_sizes=20 40 128
+coordinator_health: {"status":"ok","mode":"sharded","shards":2,"n":3,"w":2,"r":2}

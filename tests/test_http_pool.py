@@ -5,7 +5,7 @@ import pytest
 from kv.http import internal_client
 from kv.settings import DEFAULT_HTTP_POOL_SIZE, load_settings
 
-EXPECTED_POOL_SIZE = 128
+EXPECTED_POOL_SIZE = 40
 CUSTOM_POOL_SIZE = 32
 # More than httpx's default of 20 idle connections, fewer than the pool.
 CONCURRENT_REQUESTS = 30
