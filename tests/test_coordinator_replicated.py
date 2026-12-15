@@ -358,6 +358,7 @@ async def test_shards_api(cluster):
     view = listed[0]["replicas"]
     assert [r["replica_id"] for r in view] == [replica_id(owner, s) for s in REPLICA_SUFFIXES]
     assert all(not r["url"].endswith("/") for r in view)
+    assert all(r["version"] == DEFAULT_VERSION for r in view)
     assert (await cluster.delete(f"/shards/{owner}")).status_code == NO_CONTENT
     assert (await cluster.delete(f"/shards/{owner}")).status_code == NO_CONTENT
     assert [v["shard_id"] for v in (await cluster.get("/shards")).json()] == [SHARD_IDS[1]]

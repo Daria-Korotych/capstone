@@ -22,6 +22,7 @@ class ReplicaRecord:
     # False after a restart until this replica reaches the leader's ack: a truncated log
     # would otherwise hide behind a stale-high ack.
     acks_trusted: bool = True
+    version: str | None = None
 
 
 class ReplicaRegistry:
@@ -58,6 +59,7 @@ class ReplicaRegistry:
                     hb.last_ts,
                     now,
                     follower_acks=hb.follower_acks,
+                    version=hb.version,
                 )
             else:
                 if rec.incarnation != hb.incarnation:
@@ -70,6 +72,7 @@ class ReplicaRegistry:
                 rec.last_ts = hb.last_ts
                 rec.last_seen = now
                 rec.follower_acks = hb.follower_acks
+                rec.version = hb.version
             return is_new, self._view(hb.shard_id, now)
 
     def ready(self, shard_id: str, n: int) -> bool:
@@ -179,6 +182,7 @@ class ReplicaRegistry:
                     last_offset=rec.last_offset,
                     lag_records=lag_records,
                     lag_seconds=lag_seconds,
+                    version=rec.version,
                 )
             )
         return ShardView(shard_id=shard_id, replicas=views)

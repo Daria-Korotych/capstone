@@ -20,6 +20,7 @@ def heartbeat_body(settings: Settings, replica: Replica, incarnation: str) -> di
         "incarnation": incarnation,
         "last_offset": replica.log.last_offset,
         "last_ts": replica.log.last_ts,
+        "version": settings.version,
     }
     if settings.replica_role == "leader" and replica.replicator is not None:
         body["follower_acks"] = replica.replicator.follower_acks()

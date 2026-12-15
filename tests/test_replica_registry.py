@@ -44,6 +44,8 @@ AHEAD_R3_OFFSET = 510
 AHEAD_R3_LAG = AHEAD_R2_OFFSET - AHEAD_R3_OFFSET
 LAGGING_R2_ACK = SKEW_LEADER_OFFSET - 150
 LAGGING_R3_ACK = SKEW_LEADER_OFFSET - 160
+OLD_BUILD = "build-old"
+NEW_BUILD = "build-new"
 
 
 class FakeClock:
@@ -63,6 +65,7 @@ def hb(
     shard=SHARD,
     url=URL,
     follower_acks=None,
+    version=None,
 ):
     return ReplicaHeartbeat(
         shard_id=shard,
@@ -73,6 +76,7 @@ def hb(
         last_offset=offset,
         last_ts=ts,
         follower_acks=follower_acks,
+        version=version,
     )
 
 
@@ -125,6 +129,13 @@ def test_replica_dead_after_timeout(registry, clock):
     clock.now = JUST_DEAD_S
     assert not any(r.alive for r in registry.views()[0].replicas)
     assert registry.read_set(SHARD, READ_QUORUM) == []
+
+
+def test_view_reports_version_from_latest_heartbeat(registry):
+    registry.heartbeat(hb("a", version=OLD_BUILD))
+    assert registry.views()[0].replicas[0].version == OLD_BUILD
+    registry.heartbeat(hb("a", version=NEW_BUILD))
+    assert registry.views()[0].replicas[0].version == NEW_BUILD
 
 
 def test_incarnation_change_counts_restart(registry):

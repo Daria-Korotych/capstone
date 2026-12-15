@@ -688,6 +688,9 @@ components:
           description: Leader only. Highest offset each follower acknowledged, by replica_id; lag is measured from this one snapshot.
           additionalProperties:
             $ref: '#/components/schemas/FollowerAck'
+        version:
+          type: string
+          description: Build version of the replica image (git SHA), as in its GET /version.
     FollowerAck:
       type: object
       required: [offset, ts]
@@ -724,6 +727,9 @@ components:
           type: number
           minimum: 0
           description: Seconds of lag derived from the same source as lag_records (leader follower_acks, fallback max alive offset); 0 when lag_records is 0.
+        version:
+          type: [string, 'null']
+          description: Build version from the replica's last heartbeat; null if it sent none.
     ShardView:
       type: object
       required: [shard_id, replicas]

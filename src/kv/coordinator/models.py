@@ -41,6 +41,8 @@ class ReplicaHeartbeat(BaseModel):
     last_ts: float
     # Leader only: highest offset each follower acknowledged, by replica_id.
     follower_acks: dict[str, FollowerAck] | None = None
+    # Build of the replica's image; None from a replica that predates the field.
+    version: str | None = None
 
 
 class ReplicaView(BaseModel):
@@ -51,6 +53,7 @@ class ReplicaView(BaseModel):
     last_offset: int = Field(ge=0)
     lag_records: int = Field(ge=0)
     lag_seconds: float = Field(ge=0)
+    version: str | None = None
 
 
 class ShardView(BaseModel):
