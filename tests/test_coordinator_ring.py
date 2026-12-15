@@ -11,9 +11,9 @@ from cluster import (
     SHARD_IDS,
     TABLE,
     Cluster,
+    hold_migration,
     item_url,
     replica_id,
-    started,
     value,
 )
 
@@ -34,12 +34,10 @@ IDLE, RUNNING = 0, 1
 
 
 @pytest.fixture
-async def cluster_one_shard(tmp_path):
-    """The ring holds shard-1 only, while shard-2's replicas heartbeat as well."""
-    c = Cluster(tmp_path)
-    await started(c, ring_shards=ONE_SHARD)
-    yield c
-    await c.close()
+def cluster_one_shard(cluster_one_shard):
+    """These tests see the ring mid-migration: the migrator never gets past its settle pause."""
+    hold_migration(cluster_one_shard)
+    return cluster_one_shard
 
 
 def pk(i: int) -> str:

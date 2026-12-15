@@ -1,0 +1,145 @@
+import asyncio
+import logging
+from collections import defaultdict
+
+import httpx
+
+from kv.coordinator.registry import ReplicaRegistry
+from kv.coordinator.ringstate import RingState
+from kv.obs.metrics import CoordinatorMetrics
+from kv.ring import RING_KEY_SEPARATOR
+
+log = logging.getLogger(__name__)
+
+RETRY_PAUSE_S = 1.0
+STATUS_UNAVAILABLE = 503
+DEFAULT_PAGE = 500
+DEFAULT_RETRIES = 3
+
+
+class MigrationError(Exception):
+    """A shard call that cannot succeed; the migration is marked failed."""
+
+
+class Retryable(MigrationError):
+    """No leader, a transport error or a 503: worth another try after a pause."""
+
+
+class Migrator:
+    """Copies every key whose owner changed from each `previous` shard to its new owner (R2).
+
+    Imports keep the original hlc and LWW decides, so a write or delete made on the new owner
+    during the copy wins over the older copy, and a rerun of the same ring copies nothing.
+    """
+
+    def __init__(
+        self,
+        ring: RingState,
+        registry: ReplicaRegistry,
+        client: httpx.AsyncClient,
+        w: int,
+        vnodes: int,
+        settle_s: float,
+        page: int = DEFAULT_PAGE,
+        retries: int = DEFAULT_RETRIES,
+        metrics: CoordinatorMetrics | None = None,
+    ) -> None:
+        self.ring = ring
+        self.registry = registry
+        self.client = client
+        self.w = w
+        self.vnodes = vnodes
+        self.page = page
+        self.retries = retries
+        self.metrics = metrics
+        self.settle_s = settle_s
+        self.task: asyncio.Task | None = None
+
+    async def settle(self) -> None:
+        """Lets writes already sent to the old owner land before it is read."""
+        await asyncio.sleep(self.settle_s)
+
+    def start(self) -> asyncio.Task:
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self.run())
+        return self.task
+
+    async def run(self) -> None:
+        await self.settle()
+        try:
+            for source in self.ring.previous or ():
+                await self._drain(source)
+        except Exception as exc:  # anything left unhandled would leave the ring running forever
+            log.warning("migration failed: %r", exc)
+            self.ring.fail(str(exc) or repr(exc))
+            return
+        self.ring.finish()
+        await self._purge()
+
+    async def _drain(self, source: str) -> None:
+        cursor = None
+        while True:
+            params = {"limit": self.page, **({} if cursor is None else {"after": cursor})}
+            body = await self._call(source, "GET", "/internal/scan", params=params)
+            moving: dict[str, list[dict]] = defaultdict(list)
+            for entry in body["entries"]:
+                owner = self.ring.owner(f"{entry['table']}{RING_KEY_SEPARATOR}{entry['pk']}")
+                if owner != source:
+                    moving[owner].append(entry)
+            self.ring.count(total=len(body["entries"]))
+            for owner, entries in moving.items():
+                result = await self._call(
+                    owner,
+                    "POST",
+                    "/internal/import",
+                    params={"w": self.w},
+                    json={"entries": entries},
+                )
+                self.ring.count(copied=result["copied"], skipped=result["skipped"])
+                if self.metrics is not None:
+                    self.metrics.migration_keys.labels("copied").inc(result["copied"])
+                    self.metrics.migration_keys.labels("skipped").inc(result["skipped"])
+            cursor = body["next"]
+            if cursor is None:
+                return
+
+    async def _call(self, shard: str, method: str, path: str, **kwargs) -> dict:
+        """The shard leader's JSON answer, retried on Retryable; the last error is raised."""
+        for attempt in range(self.retries + 1):
+            try:
+                return await self._once(shard, method, path, **kwargs)
+            except Retryable:
+                if attempt == self.retries:
+                    raise
+                await asyncio.sleep(RETRY_PAUSE_S)
+        raise AssertionError("unreachable")
+
+    async def _once(self, shard: str, method: str, path: str, **kwargs) -> dict:
+        leader = self.registry.leader(shard)
+        if leader is None:
+            raise Retryable(f"{shard}: no alive leader")
+        try:
+            response = await self.client.request(method, leader.url + path, **kwargs)
+        except httpx.TransportError as exc:
+            raise Retryable(f"{shard} {path}: {type(exc).__name__}") from None
+        if response.status_code == STATUS_UNAVAILABLE:
+            raise Retryable(f"{shard} {path}: upstream {response.status_code}")
+        if response.is_error:
+            raise MigrationError(f"{shard} {path}: upstream {response.status_code}")
+        return response.json()
+
+    async def _purge(self) -> None:
+        """Best effort: drops copies the old owners no longer own, so item counts line up."""
+        shards = self.ring.shards
+        body = {"shards": list(shards), "vnodes": self.vnodes}
+        for view in self.registry.views():
+            if view.shard_id not in shards:
+                continue
+            for replica in view.replicas:
+                if not replica.alive:
+                    continue
+                try:
+                    response = await self.client.post(f"{replica.url}/internal/purge", json=body)
+                    response.raise_for_status()
+                except httpx.HTTPError as exc:
+                    log.warning("purge of %s failed: %r", replica.replica_id, exc)

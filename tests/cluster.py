@@ -1,4 +1,5 @@
 import asyncio
+import sys
 import time
 from collections.abc import Iterable
 from urllib.parse import quote
@@ -38,6 +39,7 @@ ITEM_V1 = {"name": "v1"}
 ITEM_V2 = {"name": "v2"}
 POLL_DEADLINE_S = 5.0
 POLL_STEP_S = 0.01
+NO_SETTLE_S = 0.0  # the migrator settles for 2 x replicate_timeout_s; tests hold it explicitly
 
 
 def asgi_router(apps: dict[str, FastAPI], down: set[str] | None = None) -> httpx.AsyncClient:
@@ -137,7 +139,7 @@ class Cluster:
             catalog_path=self.tmp_path / CATALOG_FILE,
             ring_state_path=self.tmp_path / RING_FILE,
             n=N,
-            **{"ring_shards": SHARD_IDS, **overrides},
+            **{"ring_shards": SHARD_IDS, "replicate_timeout_s": NO_SETTLE_S, **overrides},
         )
         registry = ReplicaRegistry(DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, self.clock)
         self.coordinator = create_coordinator_app(settings, registry=registry, client=self.http)
@@ -158,7 +160,20 @@ class Cluster:
     def owner(self, pk: str, table: str = TABLE) -> str:
         return self.coordinator.state.ring.owner(f"{table}{RING_KEY_SEPARATOR}{pk}")
 
+    @property
+    def migrator(self):
+        return self.coordinator.state.migrator
+
+    def ring_status(self) -> dict:
+        return self.coordinator.state.ring.to_json()["migration"]
+
+    def store_keys(self, rid: str) -> set[str]:
+        """Partition keys held by a replica, tombstones included."""
+        return {e.pk for e in self.store(rid).scan(None, sys.maxsize)}
+
     async def close(self) -> None:
+        if self.coordinator is not None and self.migrator.task is not None:
+            self.migrator.task.cancel()
         for app in self.replicas.values():
             await app.state.replica.replicator.close()
         await self.http.aclose()
@@ -183,6 +198,17 @@ async def eventually(condition) -> None:
     while not condition():
         assert time.monotonic() < deadline, "condition not reached in time"
         await asyncio.sleep(POLL_STEP_S)
+
+
+def hold_migration(cluster: Cluster) -> asyncio.Event:
+    """The next migration waits after PUT /ring until the returned event is set."""
+    gate = asyncio.Event()
+    cluster.migrator.settle = gate.wait
+    return gate
+
+
+async def wait_migration(cluster: Cluster) -> None:
+    await asyncio.wait_for(asyncio.shield(cluster.migrator.task), POLL_DEADLINE_S)
 
 
 def item_url(pk: str = PK, table: str = TABLE) -> str:

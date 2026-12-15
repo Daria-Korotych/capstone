@@ -14,6 +14,7 @@ from kv.auth import ITEM_PATH_RE, install_auth_middleware, load_public_key
 from kv.coordinator.backends import Backend, LocalBackend
 from kv.coordinator.catalog import Catalog, TableConflict
 from kv.coordinator.errors import ApiError
+from kv.coordinator.migration import Migrator
 from kv.coordinator.models import ReplicaHeartbeat, RingUpdate, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
@@ -45,6 +46,7 @@ STATUS_OK = 200
 STATUS_ACCEPTED = 202
 STATUS_SERVER_ERROR_FLOOR = 500
 STATUS_CLASS_DIVISOR = 100
+MIGRATION_SETTLE_TIMEOUTS = 2  # settle = 2 x replicate_timeout_s (R2)
 
 
 def host_port(url: str) -> str:
@@ -67,6 +69,7 @@ def create_coordinator_app(
     metrics_registry = CollectorRegistry()
     metrics = CoordinatorMetrics(metrics_registry)
     own_client = None
+    migrator = None
     backend: Backend = LocalBackend()
     weak = False
     if settings.mode == "sharded":
@@ -74,6 +77,15 @@ def create_coordinator_app(
             client = own_client = internal_client(settings)
         backend = ReplicatedBackend(
             ring, registry, client, settings.w, settings.r, metrics.read_fallbacks
+        )
+        migrator = Migrator(
+            ring,
+            registry,
+            client,
+            settings.w,
+            settings.vnodes,
+            settle_s=MIGRATION_SETTLE_TIMEOUTS * settings.replicate_timeout_s,
+            metrics=metrics,
         )
         weak = settings.r + settings.w <= settings.n
         if weak:
@@ -86,7 +98,13 @@ def create_coordinator_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        # A migration that was running when the coordinator stopped starts over; a failed one
+        # waits for an explicit PUT /ring.
+        if ring.status.state == RUNNING:
+            app.state.start_migration()
         yield
+        if migrator is not None and migrator.task is not None:
+            migrator.task.cancel()
         if own_client is not None:
             await own_client.aclose()
 
@@ -98,8 +116,9 @@ def create_coordinator_app(
     app.state.registry = registry
     app.state.ring = ring
     app.state.metrics = metrics
-    # Swappable hook: moves keys after PUT /ring has switched the ring; does nothing by default.
-    app.state.start_migration = lambda: None
+    app.state.migrator = migrator
+    # Moves keys after PUT /ring has switched the ring; nothing to move in local mode.
+    app.state.start_migration = migrator.start if migrator is not None else lambda: None
     app.state.backend = backend
     app.state.metrics_registry = metrics_registry
     metrics_registry.register(RegistryCollector(registry))
