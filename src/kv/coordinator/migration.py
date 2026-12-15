@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections import defaultdict
 
 import httpx
@@ -8,6 +9,7 @@ from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.ringstate import RingState
 from kv.obs.metrics import CoordinatorMetrics
 from kv.ring import RING_KEY_SEPARATOR
+from kv.settings import Settings
 
 log = logging.getLogger(__name__)
 
@@ -15,6 +17,22 @@ RETRY_PAUSE_S = 1.0
 STATUS_UNAVAILABLE = 503
 DEFAULT_PAGE = 500
 DEFAULT_RETRIES = 3
+REPLICATE_TIMEOUTS_TO_SETTLE = 2
+READ_TIMEOUTS_TO_SETTLE = 2
+LEADER_WAIT_S = 30.0
+LEADER_POLL_S = 0.5
+
+
+def settle_seconds(settings: Settings) -> float:
+    """Longest a write already routed to the old owner can still be in flight.
+
+    Either it waits for replication (2 x replicate_timeout_s), or it is still inside httpx:
+    connect, then the write and the read of the answer (connect + 2 x read_timeout_s).
+    """
+    return max(
+        REPLICATE_TIMEOUTS_TO_SETTLE * settings.replicate_timeout_s,
+        settings.connect_timeout_s + READ_TIMEOUTS_TO_SETTLE * settings.read_timeout_s,
+    )
 
 
 class MigrationError(Exception):
@@ -54,17 +72,28 @@ class Migrator:
         self.metrics = metrics
         self.settle_s = settle_s
         self.task: asyncio.Task | None = None
+        # Only the startup wait for leaders uses these; swappable in tests.
+        self.clock = time.monotonic
+        self.sleep = asyncio.sleep
 
     async def settle(self) -> None:
         """Lets writes already sent to the old owner land before it is read."""
         await asyncio.sleep(self.settle_s)
 
-    def start(self) -> asyncio.Task:
-        if self.task is None or self.task.done():
-            self.task = asyncio.create_task(self.run())
+    @property
+    def busy(self) -> bool:
+        """Copying or still purging: a purge with the old ring must not overlap a new ring."""
+        return self.task is not None and not self.task.done()
+
+    def start(self, resume: bool = False) -> asyncio.Task:
+        if not self.busy:
+            self.task = asyncio.create_task(self.run(resume))
         return self.task
 
-    async def run(self) -> None:
+    async def run(self, resume: bool = False) -> None:
+        """`resume`: the coordinator just restarted, so the registry fills from heartbeats."""
+        if resume and not await self._await_leaders():
+            return
         await self.settle()
         try:
             for source in self.ring.previous or ():
@@ -74,7 +103,17 @@ class Migrator:
             self.ring.fail(str(exc) or repr(exc))
             return
         self.ring.finish()
-        await self._purge()
+        await self.purge()
+
+    async def _await_leaders(self) -> bool:
+        shards = set(self.ring.shards) | set(self.ring.previous or ())
+        deadline = self.clock() + LEADER_WAIT_S
+        while missing := sorted(s for s in shards if self.registry.leader(s) is None):
+            if self.clock() >= deadline:
+                self.ring.fail(f"no alive leader for {', '.join(missing)} after {LEADER_WAIT_S}s")
+                return False
+            await self.sleep(LEADER_POLL_S)
+        return True
 
     async def _drain(self, source: str) -> None:
         cursor = None
@@ -128,7 +167,7 @@ class Migrator:
             raise MigrationError(f"{shard} {path}: upstream {response.status_code}")
         return response.json()
 
-    async def _purge(self) -> None:
+    async def purge(self) -> None:
         """Best effort: drops copies the old owners no longer own, so item counts line up."""
         shards = self.ring.shards
         body = {"shards": list(shards), "vnodes": self.vnodes}

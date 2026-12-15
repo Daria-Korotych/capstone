@@ -39,7 +39,8 @@ ITEM_V1 = {"name": "v1"}
 ITEM_V2 = {"name": "v2"}
 POLL_DEADLINE_S = 5.0
 POLL_STEP_S = 0.01
-NO_SETTLE_S = 0.0  # the migrator settles for 2 x replicate_timeout_s; tests hold it explicitly
+# The migrator's settle pause derives from these timeouts; tests hold it explicitly instead.
+NO_SETTLE = {"replicate_timeout_s": 0.0, "connect_timeout_s": 0.0, "read_timeout_s": 0.0}
 
 
 def asgi_router(apps: dict[str, FastAPI], down: set[str] | None = None) -> httpx.AsyncClient:
@@ -139,7 +140,7 @@ class Cluster:
             catalog_path=self.tmp_path / CATALOG_FILE,
             ring_state_path=self.tmp_path / RING_FILE,
             n=N,
-            **{"ring_shards": SHARD_IDS, "replicate_timeout_s": NO_SETTLE_S, **overrides},
+            **{"ring_shards": SHARD_IDS, **NO_SETTLE, **overrides},
         )
         registry = ReplicaRegistry(DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, self.clock)
         self.coordinator = create_coordinator_app(settings, registry=registry, client=self.http)

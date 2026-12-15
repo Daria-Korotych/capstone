@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from cluster import (
     CREATED,
@@ -8,6 +10,8 @@ from cluster import (
     REPLICA_SUFFIXES,
     SHARD_IDS,
     Cluster,
+    FakeClock,
+    eventually,
     hold_migration,
     host_of,
     item_url,
@@ -17,17 +21,22 @@ from cluster import (
 )
 
 from kv.coordinator import migration
+from kv.coordinator.migration import LEADER_WAIT_S, settle_seconds
+from kv.settings import Settings
 
 RING_PATH = "/ring"
 OLD_SHARD, NEW_SHARD = SHARD_IDS
 ONE_SHARD = [OLD_SHARD]
 TWO_SHARDS = [OLD_SHARD, NEW_SHARD]
-ACCEPTED, NO_CONTENT, NOT_FOUND = 202, 204, 404
+ACCEPTED, NO_CONTENT, NOT_FOUND, CONFLICT = 202, 204, 404, 409
 KEY_COUNT = 200
 KEYS = [f"k{i}" for i in range(KEY_COUNT)]
 SMALL_PAGE = 7  # several scan pages and several imports per migration
 NO_RETRY_PAUSE_S = 0.0
 IDLE, FAILED = "idle", "failed"
+SPINS_BEFORE_HEARTBEAT = 20
+REPLICATE_BOUND_S, SHORT_CONNECT_S, SHORT_READ_S = 5.0, 0.5, 1.0
+SHORT_REPLICATE_S, LONG_CONNECT_S, LONG_READ_S = 0.2, 0.5, 2.0
 OLD_LEADER = replica_id(OLD_SHARD, LEADER_SUFFIX)
 NEW_LEADER = replica_id(NEW_SHARD, LEADER_SUFFIX)
 
@@ -43,6 +52,18 @@ async def set_ring(cluster: Cluster, shards: list[str]) -> None:
 
 async def all_readable(cluster: Cluster, keys: list[str]) -> bool:
     return all([(await cluster.get(item_url(k))).status_code == OK for k in keys])
+
+
+async def crash_mid_migration(cluster: Cluster):
+    """PUT /ring, then the coordinator dies before copying; returns the restarted app."""
+    hold_migration(cluster)
+    await set_ring(cluster, TWO_SHARDS)
+    cluster.migrator.task.cancel()
+    return cluster.start_coordinator(ring_shards=tuple(ONE_SHARD))
+
+
+async def no_wait(_: float) -> None:
+    await asyncio.sleep(0)
 
 
 def moved_keys(cluster: Cluster) -> list[str]:
@@ -139,16 +160,89 @@ async def test_leader_down_marks_failed_and_reads_still_work(cluster_one_shard, 
 async def test_restart_mid_migration_resumes(cluster_one_shard):
     c = cluster_one_shard
     await load(c, KEYS)
-    hold_migration(c)
-    await set_ring(c, TWO_SHARDS)
-    c.migrator.task.cancel()  # the old coordinator dies mid-migration
-    restarted = c.start_coordinator(ring_shards=tuple(ONE_SHARD))
+    restarted = await crash_mid_migration(c)
     await c.tick()
     async with restarted.router.lifespan_context(restarted):
         assert await all_readable(c, KEYS)  # fallback reads work before the copy is done
         await wait_migration(c)
     assert c.ring_status()["state"] == IDLE
     assert c.store_keys(NEW_LEADER) == set(moved_keys(c))
+
+
+async def test_resume_waits_for_leaders_to_heartbeat(cluster_one_shard, monkeypatch):
+    monkeypatch.setattr(migration, "RETRY_PAUSE_S", NO_RETRY_PAUSE_S)  # retries alone cannot wait
+    c = cluster_one_shard
+    await load(c, KEYS)
+    restarted = await crash_mid_migration(c)
+    c.migrator.sleep = no_wait
+    async with restarted.router.lifespan_context(restarted):
+        for _ in range(SPINS_BEFORE_HEARTBEAT):
+            await asyncio.sleep(0)
+        assert not c.migrator.task.done()
+        await c.tick()
+        await wait_migration(c)
+    assert c.ring_status()["state"] == IDLE
+    assert c.store_keys(NEW_LEADER) == set(moved_keys(c))
+
+
+async def test_resume_without_leaders_fails_after_bound(cluster_one_shard):
+    c = cluster_one_shard
+    restarted = await crash_mid_migration(c)
+    clock = FakeClock()
+
+    async def advance(seconds: float) -> None:
+        clock.now += seconds
+        await asyncio.sleep(0)
+
+    c.migrator.clock, c.migrator.sleep = clock, advance
+    async with restarted.router.lifespan_context(restarted):
+        await wait_migration(c)
+    status = c.ring_status()
+    assert status["state"] == FAILED
+    assert "leader" in status["error"]
+    assert clock.now >= LEADER_WAIT_S
+
+
+async def test_put_ring_during_purge_is_409_and_ring_not_stuck(cluster_one_shard):
+    c = cluster_one_shard
+    await load(c, KEYS)
+    gate = asyncio.Event()
+    purge = c.migrator.purge
+
+    async def held_purge() -> None:
+        await gate.wait()
+        await purge()
+
+    c.migrator.purge = held_purge
+    await set_ring(c, TWO_SHARDS)
+    await eventually(lambda: c.ring_status()["state"] == IDLE)
+    during = await c.put(RING_PATH, json={"shards": ONE_SHARD})
+    assert during.status_code == CONFLICT
+    assert during.json() == {"error": "migration_running"}
+    assert list(c.coordinator.state.ring.shards) == TWO_SHARDS
+    gate.set()
+    await wait_migration(c)
+    await set_ring(c, ONE_SHARD)
+    await wait_migration(c)
+    assert c.ring_status()["state"] == IDLE
+    assert c.store_keys(OLD_LEADER) == set(KEYS)
+
+
+@pytest.mark.parametrize(
+    ("replicate_s", "connect_s", "read_s", "expected_s"),
+    [
+        (REPLICATE_BOUND_S, SHORT_CONNECT_S, SHORT_READ_S, 2 * REPLICATE_BOUND_S),
+        (SHORT_REPLICATE_S, LONG_CONNECT_S, LONG_READ_S, LONG_CONNECT_S + 2 * LONG_READ_S),
+    ],
+)
+def test_settle_covers_replication_and_http_timeouts(replicate_s, connect_s, read_s, expected_s):
+    settings = Settings(
+        role="coordinator",
+        replicate_timeout_s=replicate_s,
+        connect_timeout_s=connect_s,
+        read_timeout_s=read_s,
+    )
+    assert settle_seconds(settings) == pytest.approx(expected_s)
 
 
 @pytest.mark.parametrize("state", [IDLE, FAILED])

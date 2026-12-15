@@ -26,6 +26,7 @@ Status: Accepted
 
 1. `PUT /ring` атомарно: `previous ← shards`, `shards ← новий`, `migration ← running`.
 2. Пауза `2 × replicate_timeout`: записи, що вже йшли старому власнику, завершуються.
+   - Межа паузи: `max(2 × replicate_timeout, connect_timeout + 2 × read_timeout)`. Запис, уже спрямований старому власнику, може ще сидіти в httpx (з'єднання, відправка, очікування відповіді), а не лише чекати реплікації; без цього він потрапить на старого власника після його сканування і загубиться.
 3. Для кожного шарда з `previous`: посторінково читати **знімок сховища лідера**, включно з tombstone (`GET /internal/scan?after=<cursor>&limit=500`). Це лише остання версія кожного ключа, не лог. Якщо власник за новим кільцем інший → `POST /internal/import` на лідера нового власника.
 4. `/internal/import` застосовує запис з оригінальними `hlc` і `replica_id` через LWW, пише в лог, реплікує з W = 2, робить `clock.observe(hlc)`. Новіший запис уже є → `skipped`, не помилка.
 5. Усе оброблено: `previous ← null`, `migration ← idle`, `POST /internal/purge {shards}` на кожну репліку шардів, що лишилися.

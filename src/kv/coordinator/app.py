@@ -14,7 +14,7 @@ from kv.auth import ITEM_PATH_RE, install_auth_middleware, load_public_key
 from kv.coordinator.backends import Backend, LocalBackend
 from kv.coordinator.catalog import Catalog, TableConflict
 from kv.coordinator.errors import ApiError
-from kv.coordinator.migration import Migrator
+from kv.coordinator.migration import Migrator, settle_seconds
 from kv.coordinator.models import ReplicaHeartbeat, RingUpdate, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
@@ -46,7 +46,6 @@ STATUS_OK = 200
 STATUS_ACCEPTED = 202
 STATUS_SERVER_ERROR_FLOOR = 500
 STATUS_CLASS_DIVISOR = 100
-MIGRATION_SETTLE_TIMEOUTS = 2  # settle = 2 x replicate_timeout_s (R2)
 
 
 def host_port(url: str) -> str:
@@ -84,7 +83,7 @@ def create_coordinator_app(
             client,
             settings.w,
             settings.vnodes,
-            settle_s=MIGRATION_SETTLE_TIMEOUTS * settings.replicate_timeout_s,
+            settle_s=settle_seconds(settings),
             metrics=metrics,
         )
         weak = settings.r + settings.w <= settings.n
@@ -100,8 +99,8 @@ def create_coordinator_app(
     async def lifespan(_: FastAPI):
         # A migration that was running when the coordinator stopped starts over; a failed one
         # waits for an explicit PUT /ring.
-        if ring.status.state == RUNNING:
-            app.state.start_migration()
+        if migrator is not None and ring.status.state == RUNNING:
+            migrator.start(resume=True)
         yield
         if migrator is not None and migrator.task is not None:
             migrator.task.cancel()
@@ -271,7 +270,7 @@ def create_coordinator_app(
         shards = tuple(dict.fromkeys(update.shards))  # a repeated id is one ring member
         if not shards:
             raise ApiError(400, "empty_ring")
-        if ring.status.state == RUNNING:
+        if ring.status.state == RUNNING or (migrator is not None and migrator.busy):
             raise ApiError(409, "migration_running")
         for shard_id in shards:
             if not registry.ready(shard_id, settings.n):
