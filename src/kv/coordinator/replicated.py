@@ -8,15 +8,13 @@ from prometheus_client import Counter
 
 from kv.coordinator.errors import ApiError
 from kv.coordinator.registry import ReplicaRecord, ReplicaRegistry
+from kv.coordinator.ringstate import RingState
 from kv.lww import lww_key
-from kv.ring import EmptyRingError
+from kv.ring import RING_KEY_SEPARATOR, EmptyRingError
 from kv.shard.log import Entry
 
 log = logging.getLogger(__name__)
 
-RING_KEY_SEPARATOR = (
-    "\x1f"  # ADR-0007: ring key is table + separator + pk; the sort key is not hashed
-)
 STATUS_OK = 200
 STATUS_CREATED = 201
 STATUS_NOT_FOUND = 404
@@ -38,12 +36,14 @@ class ReplicatedBackend:
 
     def __init__(
         self,
+        ring: RingState,
         registry: ReplicaRegistry,
         client: httpx.AsyncClient,
         w: int,
         r: int,
         read_fallbacks: Counter | None = None,
     ) -> None:
+        self._ring = ring
         self._registry = registry
         self._client = client
         self._w = w
@@ -78,7 +78,7 @@ class ReplicatedBackend:
 
     def _shard(self, table: str, pk: str) -> str:
         try:
-            return self._registry.shard_for_key(f"{table}{RING_KEY_SEPARATOR}{pk}")
+            return self._ring.owner(f"{table}{RING_KEY_SEPARATOR}{pk}")
         except EmptyRingError:
             raise ApiError(503, "no_shards") from None
 

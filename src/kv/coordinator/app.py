@@ -17,11 +17,11 @@ from kv.coordinator.errors import ApiError
 from kv.coordinator.models import ReplicaHeartbeat, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
+from kv.coordinator.ringstate import RingState
 from kv.hlc import physical_ms
 from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
 from kv.obs.metrics import CoordinatorMetrics, RegistryCollector, metrics_response
-from kv.ring import HashRing
 from kv.settings import ROLE_COORDINATOR, Settings
 
 log = logging.getLogger(__name__)
@@ -50,13 +50,14 @@ def create_coordinator_app(
     settings: Settings,
     registry: ReplicaRegistry | None = None,
     client: httpx.AsyncClient | None = None,
+    ring: RingState | None = None,
 ) -> FastAPI:
     """`client` reaches the replicas; when omitted, sharded mode opens and closes its own."""
     catalog = Catalog(settings.catalog_path)
     if registry is None:
-        registry = ReplicaRegistry(
-            HashRing(settings.vnodes), settings.dead_after_s, settings.max_lag
-        )
+        registry = ReplicaRegistry(settings.dead_after_s, settings.max_lag)
+    if ring is None:
+        ring = RingState(settings.ring_state_path, settings.ring_shards, settings.vnodes)
     metrics_registry = CollectorRegistry()
     metrics = CoordinatorMetrics(metrics_registry)
     own_client = None
@@ -66,7 +67,7 @@ def create_coordinator_app(
         if client is None:
             client = own_client = internal_client(settings)
         backend = ReplicatedBackend(
-            registry, client, settings.w, settings.r, metrics.read_fallbacks
+            ring, registry, client, settings.w, settings.r, metrics.read_fallbacks
         )
         weak = settings.r + settings.w <= settings.n
         if weak:
@@ -89,6 +90,7 @@ def create_coordinator_app(
         install_auth_middleware(app, load_public_key(settings.jwt_public_key))
     install_trace_middleware(app, "kv.coordinator")
     app.state.registry = registry
+    app.state.ring = ring
     app.state.backend = backend
     app.state.metrics_registry = metrics_registry
     metrics_registry.register(RegistryCollector(registry))

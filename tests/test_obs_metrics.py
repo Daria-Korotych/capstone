@@ -17,8 +17,7 @@ from kv.coordinator.app import create_coordinator_app
 from kv.coordinator.models import FollowerAck, ReplicaHeartbeat
 from kv.coordinator.registry import ReplicaRegistry
 from kv.obs.metrics import BUCKETS_S
-from kv.ring import HashRing
-from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
+from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, Settings
 from kv.shard.app import create_shard_app
 
 METRICS_PATH = "/metrics"
@@ -87,13 +86,17 @@ def heartbeat(shard: str, suffix: str, role: str, offset=LEADER_OFFSET, ts=LEADE
 
 def coordinator(tmp_path, registry=None, **overrides) -> TestClient:
     settings = Settings(
-        role="coordinator", mode="single", catalog_path=tmp_path / "c.json", **overrides
+        role="coordinator",
+        mode="single",
+        catalog_path=tmp_path / "c.json",
+        ring_state_path=tmp_path / "ring.json",
+        **overrides,
     )
     return TestClient(create_coordinator_app(settings, registry=registry))
 
 
 def new_registry(clock) -> ReplicaRegistry:
-    return ReplicaRegistry(HashRing(DEFAULT_VNODES), DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, clock)
+    return ReplicaRegistry(DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, clock)
 
 
 def test_metrics_exposed_on_both_roles(tmp_path):

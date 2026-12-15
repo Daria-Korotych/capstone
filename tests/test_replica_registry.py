@@ -4,8 +4,6 @@ import pytest
 
 from kv.coordinator.models import ReplicaHeartbeat
 from kv.coordinator.registry import ReplicaRegistry
-from kv.ring import HashRing
-from kv.settings import DEFAULT_VNODES
 
 SHARD = "shard-1"
 DEAD_AFTER_S = 6.0
@@ -22,7 +20,7 @@ READ_QUORUM = 2
 ROUNDS = 30_000
 PICKS_PER_REPLICA = ROUNDS * READ_QUORUM // 3
 TOLERANCE = 0.05
-RING_KEY = "users␟u1"
+UNLISTED_SHARD = "shard-9"
 URL = "http://r:8000"
 SINGLE_READ = 1
 ALL_THREE = 3
@@ -84,13 +82,8 @@ def clock():
 
 
 @pytest.fixture
-def ring():
-    return HashRing(DEFAULT_VNODES)
-
-
-@pytest.fixture
-def registry(ring, clock):
-    return ReplicaRegistry(ring, DEAD_AFTER_S, MAX_LAG, clock)
+def registry(clock):
+    return ReplicaRegistry(DEAD_AFTER_S, MAX_LAG, clock)
 
 
 def three_replicas(registry):
@@ -99,12 +92,23 @@ def three_replicas(registry):
     registry.heartbeat(hb("c"))
 
 
-def test_new_shard_joins_ring_once(registry, ring):
-    three_replicas(registry)
-    assert ring.nodes == {SHARD}
-    m2 = HashRing(DEFAULT_VNODES)
-    m2.add(SHARD)
-    assert registry.shard_for_key(RING_KEY) == m2.node_for(RING_KEY)
+def test_heartbeat_does_not_touch_ring(registry):
+    registry.heartbeat(hb("r1", "leader", shard=UNLISTED_SHARD))
+    assert not hasattr(registry, "shard_for_key")
+
+
+def test_ready_needs_leader_and_n_alive(registry, clock):
+    registry.heartbeat(hb("a", "leader"))
+    registry.heartbeat(hb("b"))
+    assert not registry.ready(SHARD, ALL_THREE)
+    registry.heartbeat(hb("c"))
+    assert registry.ready(SHARD, ALL_THREE)
+    clock.now = JUST_DEAD_S
+    registry.heartbeat(hb("b"))
+    registry.heartbeat(hb("c"))
+    registry.heartbeat(hb("d"))
+    assert not registry.ready(SHARD, ALL_THREE)  # three alive, leader dead
+    assert not registry.ready(UNLISTED_SHARD, ALL_THREE)
 
 
 def test_heartbeat_reports_new_then_known(registry):
@@ -195,12 +199,12 @@ def test_read_set_tops_up_with_lagging_when_short(registry):
         assert [r.replica_id for r in chosen] == ["r1", "r2"]
 
 
-def test_read_set_is_prefix_of_read_order(registry, ring, clock):
+def test_read_set_is_prefix_of_read_order(registry, clock):
     three_replicas(registry)
     full = [rec.replica_id for rec in registry.read_order(SHARD)]
     assert full == ["a", "b", "c"]
     for r in range(1, ALL_THREE + 1):
-        fresh = ReplicaRegistry(ring, DEAD_AFTER_S, MAX_LAG, clock)
+        fresh = ReplicaRegistry(DEAD_AFTER_S, MAX_LAG, clock)
         three_replicas(fresh)
         assert [rec.replica_id for rec in fresh.read_set(SHARD, r)] == full[:r]
 
@@ -237,10 +241,9 @@ def test_no_alive_leader(registry, clock):
     assert registry.leader(SHARD) is None
 
 
-def test_remove_drops_shard_from_ring(registry, ring):
+def test_remove_drops_shard_entries(registry):
     three_replicas(registry)
     registry.remove(SHARD)
-    assert ring.nodes == frozenset()
     assert registry.views() == []
 
 

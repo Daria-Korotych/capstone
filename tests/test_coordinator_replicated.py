@@ -11,10 +11,9 @@ from fastapi.testclient import TestClient
 
 from kv.coordinator.app import create_coordinator_app
 from kv.coordinator.registry import ReplicaRegistry
-from kv.coordinator.replicated import RING_KEY_SEPARATOR
 from kv.hlc import physical_ms
-from kv.ring import HashRing
-from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
+from kv.ring import RING_KEY_SEPARATOR
+from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, Settings
 from kv.shard.app import create_shard_app
 from kv.shard.log import Entry
 
@@ -26,6 +25,7 @@ LEADER_SUFFIX = "r1"
 REPLICA_PORT = 8081
 N = 3
 CATALOG_FILE = "c.json"
+RING_FILE = "ring.json"
 REPLICATE_TIMEOUT_S = 0.2
 PAST_DEAD_S = DEFAULT_DEAD_AFTER_S + 1
 TABLE = "users"
@@ -118,11 +118,14 @@ class Cluster:
 
     def start_coordinator(self, **overrides):
         settings = Settings(
-            role="coordinator", catalog_path=self.tmp_path / CATALOG_FILE, n=N, **overrides
+            role="coordinator",
+            catalog_path=self.tmp_path / CATALOG_FILE,
+            ring_shards=SHARD_IDS,
+            ring_state_path=self.tmp_path / RING_FILE,
+            n=N,
+            **overrides,
         )
-        registry = ReplicaRegistry(
-            HashRing(DEFAULT_VNODES), DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, self.clock
-        )
+        registry = ReplicaRegistry(DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, self.clock)
         self.coordinator = create_coordinator_app(settings, registry=registry, client=self.http)
         self.apps[COORD_HOST] = self.coordinator
         return self.coordinator
@@ -139,7 +142,7 @@ class Cluster:
         return self.replicas[rid].state.replica.store
 
     def owner(self, pk: str, table: str = TABLE) -> str:
-        return self.coordinator.state.registry.shard_for_key(f"{table}{RING_KEY_SEPARATOR}{pk}")
+        return self.coordinator.state.ring.owner(f"{table}{RING_KEY_SEPARATOR}{pk}")
 
     async def close(self) -> None:
         for app in self.replicas.values():
@@ -420,9 +423,9 @@ async def test_special_pk_roundtrip_through_replicas(cluster):
 async def test_coordinator_restart_recovers(cluster):
     assert (await cluster.put(item_url(), json=ITEM_V1)).status_code == CREATED
     cluster.start_coordinator()
-    response = await cluster.get(item_url())
+    response = await cluster.get(item_url())  # ring is explicit; replicas not heard from yet
     assert response.status_code == UNAVAILABLE
-    assert response.json() == {"error": "no_shards"}
+    assert response.json()["error"] == "read_quorum_not_reached"
     await cluster.tick()
     assert (await cluster.get(item_url())).json()["name"] == ITEM_V1["name"]
 
@@ -497,7 +500,11 @@ async def test_heartbeat_rejects_bad_url(cluster, url):
 
 
 def test_sharded_mode_builds_its_own_client(tmp_path):
-    settings = Settings(role="coordinator", catalog_path=tmp_path / CATALOG_FILE)
+    settings = Settings(
+        role="coordinator",
+        catalog_path=tmp_path / CATALOG_FILE,
+        ring_state_path=tmp_path / RING_FILE,
+    )
     with TestClient(create_coordinator_app(settings)) as client:  # runs the lifespan
         assert client.post("/tables", json=USERS).status_code == CREATED
         response = client.get(item_url())
