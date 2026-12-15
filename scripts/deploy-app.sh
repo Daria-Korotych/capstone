@@ -20,22 +20,47 @@ for cidr in "$OPERATOR_CIDR" "$CI_CIDR"; do
   case "$cidr" in */0) echo "refusing CIDR with /0 prefix: open to the world" >&2; exit 1;; esac
 done
 
+SHARD2_ASGS=3
+INITIAL_RING='["shard-1"]'
+HEALTH_TIMEOUT_S=5
+
 outputs() { aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+# Status of a stack, empty if it does not exist; any other error (expired session, throttling) aborts.
+stack_status() {
+  local out
+  if out=$(aws cloudformation describe-stacks --stack-name "$1" --region "$AWS_REGION" --query 'Stacks[0].StackStatus' --output text 2>&1); then
+    echo "$out"
+  elif [[ "$out" == *"does not exist"* ]]; then
+    echo ""
+  else
+    echo "describe-stacks $1 failed: $out" >&2; return 1
+  fi
+}
+asg_names() {
+  IFS=, read -r -a ASGS <<< "$(outputs Shard2AsgNames)"
+  [ "${#ASGS[@]}" = "$SHARD2_ASGS" ] || { echo "stack $STACK must output $SHARD2_ASGS Shard2AsgNames, got '${ASGS[*]}': delete it before the first ASG deploy" >&2; exit 1; }
+}
 
 # 9-instance cap (spec R3): CloudFormation starts replacements before it deletes the old instances,
 # which fits only with the bench client gone and shard-2 at 0 (5 instances + 4 replacements).
-if aws cloudformation describe-stacks --stack-name "$BENCH_STACK" --region "$AWS_REGION" >/dev/null 2>&1; then
-  echo "stack $BENCH_STACK exists: delete it before deploying $STACK" >&2; exit 1
-fi
+BENCH_STATUS=$(stack_status "$BENCH_STACK")
+[ -z "$BENCH_STATUS" ] || { echo "stack $BENCH_STACK exists ($BENCH_STATUS): delete it before deploying $STACK" >&2; exit 1; }
 
 # A stack that failed on first create cannot be updated, only deleted.
-STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
+STATUS=$(stack_status "$STACK")
 if [ "$STATUS" = ROLLBACK_COMPLETE ]; then
   aws cloudformation delete-stack --stack-name "$STACK" --region "$AWS_REGION"
   aws cloudformation wait stack-delete-complete --stack-name "$STACK" --region "$AWS_REGION"
 elif [ -n "$STATUS" ]; then
   # A pre-ASG stack still runs shard-2 as EC2, which CloudFormation would delete only after the replacements are up.
-  case "$(outputs Shard2AsgNames)" in ''|None) echo "stack $STACK has no shard-2 ASGs: delete it before the first ASG deploy" >&2; exit 1;; esac
+  asg_names
+  # Scaling shard-2 to 0 while it is in the ring would drop its keys: the autoscaler migrates them back first.
+  RING=$(curl -sf --max-time "$HEALTH_TIMEOUT_S" "$(outputs CoordinatorUrl)/health" | jq -c .ring) || RING=""
+  if [ -z "$RING" ]; then
+    [ "${FORCE_RESET:-0}" = 1 ] || { echo "cannot read the ring from the coordinator: set FORCE_RESET=1 to deploy anyway (shard-2 keys are lost)" >&2; exit 1; }
+  elif [ "$RING" != "$INITIAL_RING" ]; then
+    echo "ring is $RING, not $INITIAL_RING: drain first: python -m kv.autoscaler --do scale_down" >&2; exit 1
+  fi
   "$DIR/m5/shard2.sh" down >&2
 fi
 
@@ -47,7 +72,7 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name "$STACK" \
   --no-fail-on-empty-changeset
 
 # Not settable as a template property: ReplaceUnhealthy would refill a dead leader with an empty instance tagged leader.
-IFS=, read -r -a ASGS <<< "$(outputs Shard2AsgNames)"
+asg_names
 for asg in "${ASGS[@]}"; do
   aws autoscaling suspend-processes --region "$AWS_REGION" --auto-scaling-group-name "$asg" --scaling-processes ReplaceUnhealthy AZRebalance
 done

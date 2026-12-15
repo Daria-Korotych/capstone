@@ -56,12 +56,13 @@ for shard in $(jq -r '.[]' <<< "$RING"); do
   done
 done
 
-# Replica /version is not reachable from here (8081 is closed); every replica boots ReplicaLt, which pulls the stack's ImageTag.
-STACK_TAG=$(a cloudformation describe-stacks --stack-name $STACK --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text)
-check "stack ImageTag (replica image) is $EXPECTED_VERSION" test "$STACK_TAG" = "$EXPECTED_VERSION"
 ring_alive=". as \$views | all(\$ring[]; . as \$s | any(\$views[]; .shard_id == \$s and (.replicas | length) == $EXPECTED_REPLICAS and all(.replicas[]; .alive)))"
 replicas_alive() { curl -sf --max-time 3 "$URL/shards" | jq -e --argjson ring "$RING" "$ring_alive"; }
 check "/shards: every ring shard has $EXPECTED_REPLICAS alive replicas (<=${SHARDS_WAIT_S}s)" wait_for $SHARDS_WAIT_S replicas_alive
+# 8081 is closed from here: each replica's version comes from its heartbeat, via the coordinator's /shards.
+ring_versions='. as $views | all($ring[]; . as $s | all($views[] | select(.shard_id == $s) | .replicas[]; .version == $version))'
+replicas_versioned() { curl -sf --max-time 3 "$URL/shards" | jq -e --argjson ring "$RING" --arg version "$EXPECTED_VERSION" "$ring_versions"; }
+check "every ring replica reports version $EXPECTED_VERSION" replicas_versioned
 check "smoke" "$DIR/smoke.sh" "$URL"
 
 exit $FAILED

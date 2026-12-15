@@ -32,6 +32,10 @@ instance_count() {
 
 case "$1" in
   up)
+    # Idempotent repeat of deploy-app.sh: a replacement of a dead leader would be an empty instance tagged leader.
+    for asg in "${ASGS[@]}"; do
+      aws autoscaling suspend-processes --region "$AWS_REGION" --auto-scaling-group-name "$asg" --scaling-processes ReplaceUnhealthy AZRebalance
+    done
     set_capacity "$UP_CAPACITY"
     echo "shard-2 desired capacity $UP_CAPACITY at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ;;

@@ -10,7 +10,9 @@ for tool in curl jq; do
 done
 
 STACK=kv-monitoring
-EXPECTED_TARGETS=7
+APP_STACK=kv-app
+COORDINATOR_TARGETS=1
+REPLICAS_PER_SHARD=3
 EXPECTED_RULES=3
 # Boot + image pulls, then one SD refresh (30 s) and a scrape.
 TARGETS_WAIT_S=300
@@ -27,6 +29,10 @@ wait_for() { # seconds, command...
 
 GRAFANA=$(out GrafanaUrl)
 PROMETHEUS=$(out PrometheusUrl)
+# Shard-2 has instances only while it is in the ring, so the target count follows the coordinator's ring.
+APP_URL=$(aws cloudformation describe-stacks --stack-name "$APP_STACK" --region "$AWS_REGION" --query "Stacks[0].Outputs[?OutputKey=='CoordinatorUrl'].OutputValue" --output text)
+RING_SIZE=$(curl -sf --max-time 5 "$APP_URL/health" | jq '.ring | length') || { echo "FAIL cannot read the ring from $APP_STACK /health" >&2; exit 1; }
+EXPECTED_TARGETS=$((COORDINATOR_TARGETS + REPLICAS_PER_SHARD * RING_SIZE))
 
 targets_up() {
   curl -sf --max-time 5 "$PROMETHEUS/api/v1/query" --data-urlencode 'query=count(up{job="kv"} == 1)' \

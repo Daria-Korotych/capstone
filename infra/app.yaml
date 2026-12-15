@@ -341,8 +341,6 @@ Outputs:
     Value: !Sub 'http://${Coordinator.PublicIp}:8080'
   CoordinatorPublicIp:
     Value: !GetAtt Coordinator.PublicIp
-  ShardIds:
-    Value: shard-1,shard-2
   Shard2AsgNames:
     Value: !Join [',', [!Ref Shard2R1Asg, !Ref Shard2R2Asg, !Ref Shard2R3Asg]]
   CoordinatorPrivateIp:
