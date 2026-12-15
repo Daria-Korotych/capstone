@@ -2,7 +2,8 @@
 .DS_Store
 *.pkg
 .superpowers/
-.claude/
+.claude/*
+!.claude/agents/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
