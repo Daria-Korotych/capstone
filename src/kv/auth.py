@@ -20,7 +20,8 @@ REQUIRED_CLAIMS = ["iss", "aud", "sub", "iat", "exp"]
 READ, WRITE, DELETE, ADMIN = "read", "write", "delete", "admin"
 GET, HEAD, PUT, DELETE_METHOD = "GET", "HEAD", "PUT", "DELETE"
 READ_METHODS = frozenset({GET, HEAD})
-PROTECTED_PREFIX = "/tables"
+RING_PREFIX = "/ring"
+PROTECTED_PREFIXES = ("/tables", RING_PREFIX)
 ITEM_PATH_RE = re.compile(r"^/tables/[^/]+/items/")
 BEARER = "bearer"
 AUTH_HEADER = "Authorization"
@@ -85,6 +86,8 @@ def verify(token: str, key: Ed25519PublicKey) -> Principal:
 
 def required_scope(method: str, path: str) -> str:
     """Anything not listed needs admin: unknown methods are denied by default."""
+    if path.startswith(RING_PREFIX):
+        return ADMIN
     if method in READ_METHODS:
         return READ
     if ITEM_PATH_RE.match(path):
@@ -107,12 +110,12 @@ def _deny(request: Request, status: int, body: dict[str, str]) -> Response:
 
 
 def install_auth_middleware(app: FastAPI, key: Ed25519PublicKey) -> None:
-    """Guards every path under /tables; install before the trace middleware so it wraps this."""
+    """Guards /tables and /ring; install before the trace middleware so it wraps this."""
 
     @app.middleware("http")
     async def authorize(request: Request, call_next):
         path = request.scope["path"]  # decoded, exactly what the router matches
-        if not path.startswith(PROTECTED_PREFIX):
+        if not path.startswith(PROTECTED_PREFIXES):
             return await call_next(request)
         scheme, _, token = request.headers.get(AUTH_HEADER, "").partition(" ")
         try:

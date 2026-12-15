@@ -1,16 +1,18 @@
+from cluster import (
+    CREATED,
+    Cluster,
+    host_of,
+    replica_id,
+    started,
+)
 from fastapi.testclient import TestClient
 from prometheus_client.parser import text_string_to_metric_families
 from test_coordinator_replicated import (
-    CREATED,
     ITEM_V1,
     NOT_FOUND,
     PK,
     UNAVAILABLE,
-    Cluster,
-    host_of,
     item_url,
-    replica_id,
-    started,
 )
 
 from kv.coordinator.app import create_coordinator_app

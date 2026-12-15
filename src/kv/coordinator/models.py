@@ -56,3 +56,9 @@ class ReplicaView(BaseModel):
 class ShardView(BaseModel):
     shard_id: str
     replicas: list[ReplicaView]
+
+
+class RingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    shards: list[str]

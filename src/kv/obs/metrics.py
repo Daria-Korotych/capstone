@@ -12,6 +12,7 @@ from kv.storage import VersionedStore
 
 if TYPE_CHECKING:
     from kv.coordinator.registry import ReplicaRegistry
+    from kv.coordinator.ringstate import RingState
 
 # ADR-0014: 1 ms .. 2.5 s.
 BUCKETS_S = (0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0, 2.5)
@@ -36,6 +37,25 @@ class CoordinatorMetrics:
             "kv_read_fallbacks_total", "Reads that fell back to another replica",
             ("shard",), registry=registry,
         )  # fmt: skip
+        self.migration_keys = Counter(
+            "kv_migration_keys_total", "Keys handled by ring migration: copied or skipped",
+            ("result",), registry=registry,
+        )  # fmt: skip
+
+
+class RingCollector:
+    """Ring size and migration activity, read from the ring state at scrape time."""
+
+    def __init__(self, ring: RingState) -> None:
+        self._ring = ring
+
+    def collect(self) -> Iterable[GaugeMetricFamily]:
+        ring = self._ring.to_json()  # one consistent snapshot
+        running = ring["migration"]["state"] == "running"
+        return [
+            GaugeMetricFamily("kv_ring_shards", "Shards in the routing ring", len(ring["shards"])),
+            GaugeMetricFamily("kv_migration_active", "1 while a migration runs", int(running)),
+        ]
 
 
 class RegistryCollector:

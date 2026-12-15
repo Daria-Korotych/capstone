@@ -32,7 +32,10 @@ class Missing:
 
 
 class ReplicatedBackend:
-    """Writes go to the shard leader with W; reads ask R replicas and repair stale ones."""
+    """Writes go to the shard leader with W; reads ask R replicas and repair stale ones.
+
+    While a migration runs, a key nobody holds on its new owner is read from its previous owner.
+    """
 
     def __init__(
         self,
@@ -60,7 +63,13 @@ class ReplicatedBackend:
         return self._version(await self._write("DELETE", table, pk, sk))
 
     async def get(self, table: str, pk: str, sk: str | None) -> tuple[dict, int | None] | None:
-        winner = await self._read(table, pk, sk)
+        key = self._key(table, pk)
+        shard = self._owner(key)
+        winner = await self._read(shard, table, pk, sk)
+        if winner is None:  # a tombstone on the new owner wins over the previous owner's value
+            previous = self._previous_owner(key)
+            if previous is not None and previous != shard:
+                winner = await self._read(previous, table, pk, sk)
         if winner is None or winner["op"] == "delete":
             return None
         return winner["item"], Entry.from_json(winner).hlc
@@ -76,18 +85,28 @@ class ReplicatedBackend:
     async def drain(self) -> None:
         await asyncio.gather(*self._repairs)
 
-    def _shard(self, table: str, pk: str) -> str:
+    @staticmethod
+    def _key(table: str, pk: str) -> str:
+        return f"{table}{RING_KEY_SEPARATOR}{pk}"
+
+    def _owner(self, key: str) -> str:
         try:
-            return self._ring.owner(f"{table}{RING_KEY_SEPARATOR}{pk}")
+            return self._ring.owner(key)
         except EmptyRingError:
             raise ApiError(503, "no_shards") from None
+
+    def _previous_owner(self, key: str) -> str | None:
+        try:
+            return self._ring.previous_owner(key)
+        except EmptyRingError:  # a migration that started from an empty ring
+            return None
 
     @staticmethod
     def _url(replica: ReplicaRecord, table: str, pk: str) -> str:
         return f"{replica.url}/internal/items/{table}/{quote(pk, safe='')}"
 
     async def _write(self, method: str, table: str, pk: str, sk: str | None, **kwargs):
-        shard = self._shard(table, pk)
+        shard = self._owner(self._key(table, pk))
 
         def unavailable(cause: str) -> ApiError:
             return ApiError(503, "leader_unavailable", shard=shard, cause=cause)
@@ -113,9 +132,8 @@ class ReplicatedBackend:
             raise ApiError(502, "shard_unavailable", shard=shard, cause=upstream)
         return response
 
-    async def _read(self, table: str, pk: str, sk: str | None) -> dict | None:
-        """The LWW-winning entry among R answers (tombstones included), or None."""
-        shard = self._shard(table, pk)
+    async def _read(self, shard: str, table: str, pk: str, sk: str | None) -> dict | None:
+        """The LWW-winning entry among R answers of `shard` (tombstones included), or None."""
 
         def no_quorum(cause: str) -> ApiError:
             return ApiError(503, "read_quorum_not_reached", shard=shard, cause=cause)

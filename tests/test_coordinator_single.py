@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from kv.coordinator.app import create_coordinator_app
-from kv.settings import DEFAULT_N, DEFAULT_R, DEFAULT_W, Settings
+from kv.settings import DEFAULT_N, DEFAULT_R, DEFAULT_VERSION, DEFAULT_W, Settings
 
 SINGLE_MODE = "single"
 USERS = {"name": "users", "partition_key": "user_id"}
@@ -129,6 +129,8 @@ def test_health(client):
         "n": DEFAULT_N,
         "w": DEFAULT_W,
         "r": DEFAULT_R,
+        "version": DEFAULT_VERSION,
+        "ring": [],
     }
 
 

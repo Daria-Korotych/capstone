@@ -1,4 +1,5 @@
 import pytest
+from cluster import Cluster, started
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kv.tokens import issue, public_key_line
@@ -25,3 +26,11 @@ def make_token(signing_key):
         return issue(signing_key, sub, scopes, tables, ttl_s, now=now)
 
     return make
+
+
+@pytest.fixture
+async def cluster(tmp_path):
+    c = Cluster(tmp_path)
+    await started(c)
+    yield c
+    await c.close()

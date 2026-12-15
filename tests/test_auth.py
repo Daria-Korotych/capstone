@@ -23,6 +23,7 @@ from kv.auth import (
     READ,
     WRITE,
     load_public_key,
+    required_scope,
     verify,
 )
 from kv.coordinator.app import create_coordinator_app
@@ -54,7 +55,10 @@ EDDSA_ALG = "EdDSA"
 CLAIM_TTL_S = 60
 AGENT, OPERATOR, READER = "agent", "operator", "reader"
 REJECTED_GET_SAMPLE = 'kv_requests_total{op="get",status="4xx"} 1.0'
-OPEN_GETS = ("/health", "/metrics", "/sd/targets")
+OPEN_GETS = ("/health", "/metrics", "/sd/targets", "/version")
+RING_PATH = "/ring"
+RING_METHODS = ("GET", "PUT", "POST", "DELETE")
+OK = 200
 TABLES_PATH = "/tables"
 METRICS_PATH = "/metrics"
 HEARTBEAT_PATH = "/shards"
@@ -258,6 +262,18 @@ def test_head_forbidden_has_no_body(client, agent):
     response = client.head(item_url(OTHER_TABLE), headers=agent)
     assert response.status_code == FORBIDDEN
     assert response.content == b""
+
+
+def test_ring_needs_admin_scope():
+    for method in RING_METHODS:
+        assert required_scope(method, RING_PATH) == ADMIN, method
+
+
+def test_ring_is_protected(client, agent, make_token):
+    assert client.get(RING_PATH).status_code == UNAUTHORIZED
+    assert_forbidden(client.get(RING_PATH, headers=agent), ADMIN)
+    operator = bearer(make_token(OPERATOR, OPERATOR_SCOPES))
+    assert client.get(RING_PATH, headers=operator).status_code == OK
 
 
 def test_open_endpoints_without_token(client):
