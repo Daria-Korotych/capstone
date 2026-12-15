@@ -9,6 +9,7 @@ from typing import Literal
 from kv.ring import HashRing
 
 MigrationState = Literal["idle", "running", "failed"]
+RUNNING: MigrationState = "running"
 TMP_SUFFIX = ".tmp"
 
 
@@ -90,11 +91,11 @@ class RingState:
 
     def begin(self, new: tuple[str, ...]) -> None:
         with self._lock:
-            if self._status.state == "running":
+            if self._status.state == RUNNING:
                 raise MigrationRunning
             # After a failed migration the old `previous` still holds uncopied keys.
             previous = self._shards if self._previous is None else self._previous
-            status = MigrationStatus(state="running", started_at=_now())
+            status = MigrationStatus(state=RUNNING, started_at=_now())
             self._save(new, previous, status)
             self._previous, self._previous_ring = previous, _ring_of(previous, self._vnodes)
             self._shards, self._ring = new, _ring_of(new, self._vnodes)
@@ -124,7 +125,7 @@ class RingState:
             return _json(self._shards, self._previous, self._status)
 
     def _ended(self, **changes) -> MigrationStatus:
-        if self._status.state != "running":
+        if self._status.state != RUNNING:
             raise MigrationNotRunning
         return replace(self._status, finished_at=_now(), **changes)
 

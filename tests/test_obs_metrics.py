@@ -1,18 +1,19 @@
 from cluster import (
     CREATED,
+    ITEM_V1,
+    PK,
     Cluster,
     host_of,
+    item_url,
     replica_id,
+    samples,
     started,
+    value,
 )
 from fastapi.testclient import TestClient
-from prometheus_client.parser import text_string_to_metric_families
 from test_coordinator_replicated import (
-    ITEM_V1,
     NOT_FOUND,
-    PK,
     UNAVAILABLE,
-    item_url,
 )
 
 from kv.coordinator.app import create_coordinator_app
@@ -54,15 +55,6 @@ HISTOGRAM_BUCKET = "kv_request_duration_seconds_bucket"
 INF_BUCKET = "+Inf"
 ODD_METHODS = ("PATCH", "OPTIONS", "PROPFIND")
 OTHER_OP = "other"
-
-
-def samples(body: str) -> list:
-    return [s for family in text_string_to_metric_families(body) for s in family.samples]
-
-
-def value(body: str, name: str, **labels) -> float:
-    (found,) = [s for s in samples(body) if s.name == name and labels.items() <= s.labels.items()]
-    return found.value
 
 
 class FakeClock:

@@ -6,15 +6,13 @@ from urllib.parse import quote
 import pytest
 from cluster import (
     CREATED,
-    REPLICA_SUFFIXES,
-    Cluster,
-    replica_id,
-    started,
-)
-from test_coordinator_replicated import (
     ITEM_V1,
     PK,
+    REPLICA_SUFFIXES,
+    Cluster,
     item_url,
+    replica_id,
+    started,
 )
 
 from kv.obs.logs import (

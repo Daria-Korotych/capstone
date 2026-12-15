@@ -2,15 +2,17 @@ import logging
 import time
 from collections import Counter
 from datetime import datetime, timedelta
-from urllib.parse import quote
 
 import pytest
 from cluster import (
     CATALOG_FILE,
     CREATED,
     EVENTS_TABLE,
+    ITEM_V1,
+    ITEM_V2,
     LEADER_SUFFIX,
     OK,
+    PK,
     REPLICA_SUFFIXES,
     RING_FILE,
     SHARD_IDS,
@@ -20,6 +22,7 @@ from cluster import (
     N,
     eventually,
     host_of,
+    item_url,
     replica_id,
     started,
 )
@@ -32,9 +35,6 @@ from kv.shard.log import Entry
 
 PAST_DEAD_S = DEFAULT_DEAD_AFTER_S + 1
 SORT_KEYS = ("t1", "t2")
-PK = "u1"
-ITEM_V1 = {"name": "v1"}
-ITEM_V2 = {"name": "v2"}
 SPECIAL_PK = "a/b?c#d %25 ключ"
 UNKNOWN_TABLE = "nope"
 EMPTY_PK_URL = f"/tables/{TABLE}/items/"
@@ -59,10 +59,6 @@ WRITTEN_AT = "X-Kv-Written-At"
 MS_PER_S = 1000
 WRITTEN_AT_TOLERANCE_S = 60
 WRITTEN_AT_ROUNDING_S = 1
-
-
-def item_url(pk: str = PK, table: str = TABLE) -> str:
-    return f"/tables/{table}/items/{quote(pk, safe='')}"
 
 
 async def test_put_then_get_quorum(cluster):

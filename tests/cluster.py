@@ -1,9 +1,11 @@
 import asyncio
 import time
 from collections.abc import Iterable
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI
+from prometheus_client.parser import text_string_to_metric_families
 
 from kv.coordinator.app import create_coordinator_app
 from kv.coordinator.registry import ReplicaRegistry
@@ -31,6 +33,9 @@ USERS = {"name": TABLE, "partition_key": "user_id"}
 EVENTS_TABLE = "events"
 EVENTS = {"name": EVENTS_TABLE, "partition_key": "user_id", "sort_key": "ts"}
 CREATED, OK = 201, 200
+PK = "u1"
+ITEM_V1 = {"name": "v1"}
+ITEM_V2 = {"name": "v2"}
 POLL_DEADLINE_S = 5.0
 POLL_STEP_S = 0.01
 
@@ -178,3 +183,16 @@ async def eventually(condition) -> None:
     while not condition():
         assert time.monotonic() < deadline, "condition not reached in time"
         await asyncio.sleep(POLL_STEP_S)
+
+
+def item_url(pk: str = PK, table: str = TABLE) -> str:
+    return f"/tables/{table}/items/{quote(pk, safe='')}"
+
+
+def samples(body: str) -> list:
+    return [s for family in text_string_to_metric_families(body) for s in family.samples]
+
+
+def value(body: str, name: str, **labels) -> float:
+    (found,) = [s for s in samples(body) if s.name == name and labels.items() <= s.labels.items()]
+    return found.value

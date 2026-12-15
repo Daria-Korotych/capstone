@@ -8,11 +8,11 @@ from prometheus_client import CollectorRegistry, Counter, Histogram, generate_la
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.exposition import CONTENT_TYPE_LATEST
 
+from kv.coordinator.ringstate import RUNNING, RingState
 from kv.storage import VersionedStore
 
 if TYPE_CHECKING:
     from kv.coordinator.registry import ReplicaRegistry
-    from kv.coordinator.ringstate import RingState
 
 # ADR-0014: 1 ms .. 2.5 s.
 BUCKETS_S = (0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0, 2.5)
@@ -51,7 +51,7 @@ class RingCollector:
 
     def collect(self) -> Iterable[GaugeMetricFamily]:
         ring = self._ring.to_json()  # one consistent snapshot
-        running = ring["migration"]["state"] == "running"
+        running = ring["migration"]["state"] == RUNNING
         return [
             GaugeMetricFamily("kv_ring_shards", "Shards in the routing ring", len(ring["shards"])),
             GaugeMetricFamily("kv_migration_active", "1 while a migration runs", int(running)),

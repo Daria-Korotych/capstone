@@ -17,7 +17,7 @@ from kv.coordinator.errors import ApiError
 from kv.coordinator.models import ReplicaHeartbeat, RingUpdate, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
-from kv.coordinator.ringstate import MigrationRunning, RingState
+from kv.coordinator.ringstate import RUNNING, MigrationRunning, RingState
 from kv.hlc import physical_ms
 from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
@@ -249,15 +249,16 @@ def create_coordinator_app(
 
     @app.put("/ring", status_code=STATUS_ACCEPTED)
     async def put_ring(update: RingUpdate):
-        if not update.shards:
+        shards = tuple(dict.fromkeys(update.shards))  # a repeated id is one ring member
+        if not shards:
             raise ApiError(400, "empty_ring")
-        if ring.status.state == "running":
+        if ring.status.state == RUNNING:
             raise ApiError(409, "migration_running")
-        for shard_id in update.shards:
+        for shard_id in shards:
             if not registry.ready(shard_id, settings.n):
                 raise ApiError(400, "shard_not_ready", shard=shard_id)
         try:
-            ring.begin(tuple(update.shards))
+            ring.begin(shards)
         except MigrationRunning:  # another PUT won the race since the check above
             raise ApiError(409, "migration_running") from None
         app.state.start_migration()
