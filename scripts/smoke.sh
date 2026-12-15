@@ -9,7 +9,6 @@ for tool in curl jq; do
 done
 
 base="${1:?usage: smoke.sh <coordinator-url>}"
-expected_shards=2
 expected_replicas=3
 restart_service=shard-1-r2
 restart_shard=shard-1
@@ -39,7 +38,12 @@ kv() { curl -H "Authorization: Bearer $token" "$@"; }
 # docker-compose.yml refuses to parse without KV_JWT_PUBLIC_KEY; ps/stop/start never use its value.
 compose() { KV_JWT_PUBLIC_KEY=${KV_JWT_PUBLIC_KEY:-unused} docker compose "$@"; }
 
+# The ring decides how many shards must be up: one right after an AWS deploy, two in docker compose.
 deadline=$((SECONDS + wait_timeout_s))
+until expected_shards=$(curl -sf "$base/health" | jq -e '.ring | length | select(. > 0)' 2>/dev/null); do
+  [ "$SECONDS" -lt "$deadline" ] || fail "coordinator /health has no ring after ${wait_timeout_s}s"
+  sleep "$poll_interval_s"
+done
 until [ "$(curl -sf "$base/shards" | jq length 2>/dev/null || true)" = "$expected_shards" ]; do
   [ "$SECONDS" -lt "$deadline" ] || fail "fewer than $expected_shards shards registered after ${wait_timeout_s}s"
   sleep "$poll_interval_s"
