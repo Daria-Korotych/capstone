@@ -5,13 +5,14 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Annotated, Literal
 
 import httpx
 from fastapi import Body, FastAPI, Query, Response
 from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
@@ -32,6 +33,7 @@ ITEM_PATH = "/internal/items/{table}/{pk:path}"
 LOG_FILE = "log.jsonl"
 DEFAULT_LOG_LIMIT = 1000
 DEFAULT_SCAN_LIMIT = 500
+CURSOR_FIELDS = ("table", "pk", "sk")
 BAD_REQUEST = 400
 OK = 200
 CREATED = 201
@@ -71,7 +73,7 @@ class ReplicateBody(BaseModel):
 
 class PurgeBody(BaseModel):
     shards: list[str]
-    vnodes: int
+    vnodes: int = Field(ge=1)
 
 
 def encode_cursor(entry: Entry) -> str:
@@ -82,9 +84,18 @@ def encode_cursor(entry: Entry) -> str:
 def decode_cursor(cursor: str) -> tuple[str, str, str | None]:
     """Raises ValueError on anything that is not an encoded [table, pk, sk]."""
     try:
-        table, pk, sk = json.loads(base64.urlsafe_b64decode(cursor))
-    except (binascii.Error, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        key = json.loads(base64.urlsafe_b64decode(cursor))
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(cursor) from exc
+    if not (
+        isinstance(key, list)
+        and len(key) == len(CURSOR_FIELDS)
+        and isinstance(key[0], str)
+        and isinstance(key[1], str)
+        and isinstance(key[2], str | None)
+    ):
+        raise ValueError(cursor)
+    table, pk, sk = key
     return table, pk, sk
 
 
@@ -253,7 +264,9 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
         if refusal := not_writable():
             return refusal
         try:
-            copied, skipped = await replica.import_entries([e.to_entry() for e in body.entries], w)
+            # An empty sk is no sk, as on the public write path.
+            entries = [replace(e.to_entry(), sk=e.sk or None) for e in body.entries]
+            copied, skipped = await replica.import_entries(entries, w)
         except QuorumNotReached as exc:
             error = {"error": "write_quorum_not_reached", "version": exc.entry.version}
             return JSONResponse(error, status_code=UNAVAILABLE)
@@ -261,6 +274,9 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
 
     @app.post("/internal/purge")
     async def purge(body: PurgeBody):
+        # A ring without this shard would make every local key look foreign.
+        if settings.shard_id not in body.shards:
+            return JSONResponse({"error": "own_shard_not_in_ring"}, status_code=BAD_REQUEST)
         ring = HashRing(body.vnodes)
         for shard in body.shards:
             ring.add(shard)

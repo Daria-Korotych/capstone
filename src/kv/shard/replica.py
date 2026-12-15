@@ -99,19 +99,25 @@ class Replica:
     async def import_entries(self, entries: Sequence[Entry], w: int) -> tuple[int, int]:
         """Migration copy: keeps each entry's hlc and replica_id; returns (copied, skipped)."""
         copied = []
+        # An equal lww_key is the same write already held from an earlier attempt whose quorum
+        # may have failed: it is skipped but still has to reach the quorum before we answer.
+        to_confirm = []
         async with self._write_lock:
             for source in entries:
                 current = self.store.get(source.table, source.pk, source.sk)
                 if current is not None and lww_key(source) <= lww_key(current):
+                    if lww_key(source) == lww_key(current):
+                        to_confirm.append(current)
                     continue
                 entry = replace(source, offset=self.log.last_offset + 1)
                 self.apply_entries([entry])
                 copied.append(entry)
+                to_confirm.append(entry)
         timeout = self.settings.replicate_timeout_s
         results = await asyncio.gather(
-            *(self.replicator.replicate(e, w - 1, timeout) for e in copied)
+            *(self.replicator.replicate(e, w - 1, timeout) for e in to_confirm)
         )
-        for entry, replicated in zip(copied, results, strict=True):
+        for entry, replicated in zip(to_confirm, results, strict=True):
             if not replicated:
                 raise QuorumNotReached(entry)
         return len(copied), len(entries) - len(copied)

@@ -1,3 +1,4 @@
+import base64
 from urllib.parse import quote
 
 import pytest
@@ -165,3 +166,59 @@ def test_version_endpoint(client):
         "version": DEFAULT_VERSION,
         "built_at": DEFAULT_VERSION,
     }
+
+
+UNPROCESSABLE = 422
+EMPTY_SK = ""
+
+
+class AlwaysAcked:
+    async def replicate(self, entry, needed, timeout):
+        return True
+
+
+@pytest.fixture
+def leader_app(tmp_path):
+    settings = Settings(
+        role="shard",
+        shard_id=OWN_SHARD,
+        replica_id=REPLICA_ID,
+        replica_role="leader",
+        data_dir=tmp_path,
+    )
+    app = create_shard_app(settings)
+    app.state.replica.ready = True
+    app.state.replica.replicator = AlwaysAcked()
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("shards", [[], [OTHER_SHARD]], ids=["empty", "without-own-shard"])
+def test_purge_rejects_ring_without_own_shard(shard_app, shards):
+    seed(shard_app, entry(1, "k1"))
+    response = shard_app.post("/internal/purge", json={"shards": shards, "vnodes": PURGE_VNODES})
+    assert response.status_code == BAD_REQUEST
+    assert shard_app.get(url("k1")).status_code == 200
+
+
+def test_purge_rejects_non_positive_vnodes(shard_app):
+    response = shard_app.post("/internal/purge", json={"shards": [OWN_SHARD], "vnodes": 0})
+    assert response.status_code == UNPROCESSABLE
+
+
+@pytest.mark.parametrize(
+    "decoded", [b"[1, 2, 3]", b'{"a": 1, "b": 2, "c": 3}', b'["t", "p"]', b"not json"]
+)
+def test_scan_rejects_malformed_cursor(client, decoded):
+    cursor = base64.urlsafe_b64encode(decoded).decode()
+    response = client.get("/internal/scan", params={"after": cursor})
+    assert response.status_code == BAD_REQUEST
+    assert response.json() == {"error": "bad_cursor"}
+
+
+def test_import_treats_empty_sk_as_absent(leader_app):
+    seed(leader_app, entry(1, "k1"))
+    imported = entry(2, "k1", sk=EMPTY_SK)
+    response = leader_app.post("/internal/import", params={"w": 1}, json={"entries": [imported]})
+    assert response.json() == {"copied": 1, "skipped": 0}
+    body = leader_app.get("/internal/scan").json()
+    assert [(e["pk"], e["sk"], e["hlc"]) for e in body["entries"]] == [("k1", None, 2)]

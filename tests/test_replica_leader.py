@@ -398,10 +398,6 @@ async def test_import_advances_clock(leader):
 
 
 async def test_import_quorum_failure_raises(leader):
-    class NeverAcked:
-        async def replicate(self, entry, needed, timeout):
-            return False
-
     leader.replicator = NeverAcked()
     with pytest.raises(QuorumNotReached):
         await leader.import_entries([entry()], W)
@@ -415,5 +411,42 @@ async def test_import_replicates_to_followers(cluster):
         json={"entries": [entry().to_json()]},
     )
     assert response.json() == {"copied": 1, "skipped": 0}
+    for fid in FOLLOWER_IDS:
+        assert apps[fid].state.replica.store.get(TABLE, PK, None).hlc == OLD_HLC
+
+
+class NeverAcked:
+    async def replicate(self, entry, needed, timeout):
+        return False
+
+
+async def test_import_retry_after_failed_quorum_still_needs_quorum(leader):
+    leader.replicator = NeverAcked()
+    with pytest.raises(QuorumNotReached):
+        await leader.import_entries([entry()], W)
+    with pytest.raises(QuorumNotReached):
+        await leader.import_entries([entry()], W)
+    leader.replicator = AlwaysAcked()
+    assert await leader.import_entries([entry()], W) == (0, 1)
+    assert leader.log.last_offset == 1
+
+
+async def import_once(net, w):
+    return await net.client.post(
+        f"http://{LEADER_HOST}/internal/import",
+        params={"w": w},
+        json={"entries": [entry().to_json()]},
+    )
+
+
+async def test_import_retry_waits_for_followers_to_hold_entry(cluster):
+    net, apps = cluster
+    net.down |= {F1_HOST, F2_HOST}
+    assert (await import_once(net, W)).status_code == UNAVAILABLE
+    net.down = {F1_HOST}
+    assert (await import_once(net, N)).status_code == UNAVAILABLE
+    net.down.clear()
+    retried = await import_once(net, N)
+    assert retried.json() == {"copied": 0, "skipped": 1}
     for fid in FOLLOWER_IDS:
         assert apps[fid].state.replica.store.get(TABLE, PK, None).hlc == OLD_HLC
