@@ -30,7 +30,7 @@ Status: Accepted
 ## Decision
 
 - **Діапазон:** 1 ↔ 2 шарди × 3 репліки. 3 шарди не влазять у ліміт 9: координатор + моніторинг + 3 + 3 + bench = 9. N = 3 лишається.
-- **Цикл:** раз на 30 с, `max by (op)` з `histogram_quantile(0.99, rate(kv_request_duration_seconds_bucket[1m]))`.
+- **Цикл:** раз на 30 с, `max(histogram_quantile(0.99, sum by (op, le) (rate(kv_request_duration_seconds_bucket[1m]))))` — вираз алерту `HighP99` без порогу, максимум по `op`.
 
 | Стан | Умова | Дія |
 |---|---|---|
