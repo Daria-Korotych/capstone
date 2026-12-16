@@ -91,6 +91,7 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
 | cannot read the ring | fix access, or `FORCE_RESET=1` and lose shard-2's keys. It overrides nothing else |
 
 - **The CI deploy is not protected.** It runs with `FORCE_RESET=1` (its runner cannot reach the coordinator first), so at 2 shards it silently loses shard-2's keys. Scale down first.
+- **"Close CI access" is red:** the guard refused (migration not `idle`, or an older image without `/health.migration`), so the runner's /32 rule is still open. Bring the migration to `idle` and rerun the deploy; a successful deploy without `CiCidr` removes the rule.
 - **Stop the controller during a deploy.** A `--loop` running against a stack being replaced would act on half-built state.
 - **First M5 deploy over an M4 `kv-app`:** `deploy-app.sh` refuses (`must output 3 Shard2AsgNames`). Delete the stacks by hand once (`kv-monitoring`, then `kv-app`): CloudFormation would otherwise create the replacements before deleting the 7 old instances and hit the 9-instance cap.
 - Delete `kv-bench` before a deploy: at 1 shard a deploy already uses 5 + 4 replacements = 9.

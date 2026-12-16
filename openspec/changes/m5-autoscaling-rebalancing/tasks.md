@@ -9,4 +9,4 @@
 - [x] 6. `autoscaler.py` з фейковими Prometheus/ASG у тестах
 - [x] 7. Ops MCP, `ops.md`, `approve.sh`
 - [x] 8. Пісочниця: 2 → 1 → 2 через `--do`, YCSB 3 профілі з `--loop`, демо агента
-- [ ] 9. `docs/m5/*`, README, AI-критика, закриття change
+- [x] 9. `docs/m5/*`, README, AI-критика, закриття change
