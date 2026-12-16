@@ -1,0 +1,56 @@
+{
+  "id": "20261215T235840Z-rebalance",
+  "created_at": "2026-12-15T23:58:40Z",
+  "action": "rebalance",
+  "reasoning": "The last ring change 2 -> 1 looks like a failed drain of shard-2. The ring has 1 shard now (max 2 over 30 min), but shard-1 holds 52404 keys and shard-2, which is outside the ring, still holds 52597. Together that is 105001, exactly the 6 h maximum of shard-1 when it held the whole data set. A migration was active within the last 30 min, yet the key counter grew by 0 over 10 min, so nothing was copied back to shard-1. Inference: about half of the keys are currently not served through the ring; this was not tested with a read. Rebalance repeats the migration with the same shard set (1 shard). It is allowed now: kv_migration_active is 0, its 5 min maximum is 0 (cooldown passed), and all shard-1 replicas are up (min 1). Scaling is not justified by latency: p99 is NaN because there are 0 requests/s. Before approving: do NOT remove shard-2 or its data, it appears to hold the only live copy of 52597 keys; check the coordinator log for why the previous migration failed. Success criterion: shard-1 returns to about 105001 keys.",
+  "evidence": [
+    {
+      "query": "kv_ring_shards",
+      "value": 1.0
+    },
+    {
+      "query": "max_over_time(kv_ring_shards[30m])",
+      "value": 2.0
+    },
+    {
+      "query": "max(kv_replica_items{shard=\"shard-1\"})",
+      "value": 52404.0
+    },
+    {
+      "query": "min(kv_replica_items{shard=\"shard-2\"})",
+      "value": 52597.0
+    },
+    {
+      "query": "max(max_over_time(kv_replica_items{shard=\"shard-1\"}[6h]))",
+      "value": 105001.0
+    },
+    {
+      "query": "max_over_time(kv_migration_active[30m])",
+      "value": 1.0
+    },
+    {
+      "query": "sum(increase(kv_migration_keys_total[10m]))",
+      "value": 0.0
+    },
+    {
+      "query": "kv_migration_active",
+      "value": 0.0
+    },
+    {
+      "query": "max_over_time(kv_migration_active[5m])",
+      "value": 0.0
+    },
+    {
+      "query": "min(kv_replica_up)",
+      "value": 1.0
+    },
+    {
+      "query": "sum(rate(kv_requests_total[2m]))",
+      "value": 0.0
+    }
+  ],
+  "status": "executed",
+  "approved_by": "dkorotych",
+  "executed_at": "2026-12-16T00:02:09Z",
+  "result": 0
+}

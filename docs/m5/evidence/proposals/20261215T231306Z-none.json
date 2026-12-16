@@ -1,0 +1,37 @@
+{
+  "id": "20261215T231306Z-none",
+  "created_at": "2026-12-15T23:13:06Z",
+  "action": "none",
+  "reasoning": "Змін не потрібно. Трафіку немає: sum(rate(kv_request_duration_seconds_count[1m])) = 0, тому p99 за 1 хв і його максимум за 10 хв повертають NaN (немає даних, за правилами це низький p99). Підстав для scale_up (p99 > 150 ms протягом 2 хв) немає. scale_down неможливий: kv_ring_shards = 1, це мінімум. Міграція не йде (kv_migration_active = 0) і не йшла останні 5 хв (максимум 0), тож cooldown минув. За 15 хв kv_ring_shards мав максимум 2 і одну зміну, зараз 1: це узгоджується із завершеним scale_down, ознак невдалої міграції для rebalance не видно. Усі репліки працюють (min(kv_replica_up) = 1), на r1, r2 і r3 по 105001 ключів, усі 3 алерти в стані normal.",
+  "evidence": [
+    {
+      "query": "sum(rate(kv_request_duration_seconds_count[1m]))",
+      "value": 0.0
+    },
+    {
+      "query": "kv_ring_shards",
+      "value": 1.0
+    },
+    {
+      "query": "kv_migration_active",
+      "value": 0.0
+    },
+    {
+      "query": "max_over_time(kv_migration_active[5m])",
+      "value": 0.0
+    },
+    {
+      "query": "max_over_time(kv_ring_shards[15m])",
+      "value": 2.0
+    },
+    {
+      "query": "changes(kv_ring_shards[15m])",
+      "value": 1.0
+    },
+    {
+      "query": "min(kv_replica_up)",
+      "value": 1.0
+    }
+  ],
+  "status": "proposed"
+}
