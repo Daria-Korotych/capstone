@@ -28,7 +28,8 @@ REPLICA_PORT = 8081
 N = 3
 CATALOG_FILE = "c.json"
 RING_FILE = "ring.json"
-REPLICATE_TIMEOUT_S = 0.2
+# Stopped replicas refuse at once, so no test waits this long; a CI runner can stall past 0.2 s.
+REPLICATE_TIMEOUT_S = 2.0
 TABLE = "users"
 USERS = {"name": TABLE, "partition_key": "user_id"}
 EVENTS_TABLE = "events"
