@@ -1,0 +1,5 @@
+{"ts": "2026-12-15T20:51:10+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T20:51:41+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ReadError: [Errno 54] Connection reset by peer", "result": "error"}
+{"ts": "2026-12-15T21:06:13+00:00", "action": "scale_up", "p99_ms": 218.20999999999998, "shards": 1, "reason": "p99 > 150.0 ms for 120s", "result": "ok"}
+{"ts": "2026-12-15T21:16:45+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T21:29:35+00:00", "action": "scale_down", "p99_ms": null, "shards": 2, "reason": "p99 < 75.0 ms or no data for 600s", "result": "ok"}

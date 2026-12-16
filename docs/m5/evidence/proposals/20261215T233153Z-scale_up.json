@@ -1,0 +1,40 @@
+{
+  "id": "20261215T233153Z-scale_up",
+  "created_at": "2026-12-15T23:31:53Z",
+  "action": "scale_up",
+  "reasoning": "p99 is 0.509 s (509 ms) and its minimum over the last 2 min is 0.493 s (493 ms), so it stayed above the 150 ms scale-up threshold for the whole 2 min window. The HighP99 alert is firing, consistent with this. No migration is running (kv_migration_active = 0), none was seen in the last 10 min (max = 0), and the ring did not change in that window (changes = 0), so the 5 min cooldown is clear. The ring has 1 shard (kv_ring_shards = 1), so shard-2 can be added. Load is about 141 req/s. Risk: the migration itself adds load to shard-1 while keys are copied, so p99 may rise temporarily. The root cause of the latency was not isolated; these metrics show the threshold is met, not that shard capacity is the bottleneck.",
+  "evidence": [
+    {
+      "query": "histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket[1m])))",
+      "value": 0.5089726027397222
+    },
+    {
+      "query": "min_over_time(histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket[1m])))[2m:15s])",
+      "value": 0.49340093603744123
+    },
+    {
+      "query": "kv_migration_active",
+      "value": 0.0
+    },
+    {
+      "query": "max_over_time(kv_migration_active[10m])",
+      "value": 0.0
+    },
+    {
+      "query": "changes(kv_ring_shards[10m])",
+      "value": 0.0
+    },
+    {
+      "query": "kv_ring_shards",
+      "value": 1.0
+    },
+    {
+      "query": "sum(rate(kv_request_duration_seconds_count[1m]))",
+      "value": 141.25454545454545
+    }
+  ],
+  "status": "executed",
+  "approved_by": "dkorotych",
+  "executed_at": "2026-12-15T23:35:53Z",
+  "result": 0
+}

@@ -1,18 +1,23 @@
 import asyncio
+import base64
+import binascii
+import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Annotated, Literal
 
 import httpx
 from fastapi import Body, FastAPI, Query, Response
 from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
 from kv.obs.metrics import ReplicaMetrics, metrics_response
+from kv.ring import RING_KEY_SEPARATOR, HashRing
 from kv.settings import Settings
 from kv.shard.follower import follower_tick
 from kv.shard.heartbeat import heartbeat_loop
@@ -27,6 +32,8 @@ log = logging.getLogger(__name__)
 ITEM_PATH = "/internal/items/{table}/{pk:path}"
 LOG_FILE = "log.jsonl"
 DEFAULT_LOG_LIMIT = 1000
+DEFAULT_SCAN_LIMIT = 500
+CURSOR_FIELDS = ("table", "pk", "sk")
 BAD_REQUEST = 400
 OK = 200
 CREATED = 201
@@ -62,6 +69,34 @@ class EntryBody(BaseModel):
 
 class ReplicateBody(BaseModel):
     entries: list[EntryBody]
+
+
+class PurgeBody(BaseModel):
+    shards: list[str]
+    vnodes: int = Field(ge=1)
+
+
+def encode_cursor(entry: Entry) -> str:
+    raw = json.dumps([entry.table, entry.pk, entry.sk]).encode()
+    return base64.urlsafe_b64encode(raw).decode()
+
+
+def decode_cursor(cursor: str) -> tuple[str, str, str | None]:
+    """Raises ValueError on anything that is not an encoded [table, pk, sk]."""
+    try:
+        key = json.loads(base64.urlsafe_b64decode(cursor))
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(cursor) from exc
+    if not (
+        isinstance(key, list)
+        and len(key) == len(CURSOR_FIELDS)
+        and isinstance(key[0], str)
+        and isinstance(key[1], str)
+        and isinstance(key[2], str | None)
+    ):
+        raise ValueError(cursor)
+    table, pk, sk = key
+    return table, pk, sk
 
 
 def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None) -> FastAPI:
@@ -142,12 +177,20 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             return JSONResponse({"error": "not_found"}, status_code=404)
         return entry.to_json()
 
-    async def write(op, table: str, pk: str, sk: str | None, item: dict | None, w: int):
-        """Returns (entry, is_new) or the error response to send instead."""
-        if settings.replica_role != "leader":
-            return JSONResponse({"error": "not_leader"}, status_code=CONFLICT)
+    def recovering() -> JSONResponse | None:
         if not replica.ready:
             return JSONResponse({"error": "leader_recovering"}, status_code=UNAVAILABLE)
+        return None
+
+    def not_writable() -> JSONResponse | None:
+        if settings.replica_role != "leader":
+            return JSONResponse({"error": "not_leader"}, status_code=CONFLICT)
+        return recovering()
+
+    async def write(op, table: str, pk: str, sk: str | None, item: dict | None, w: int):
+        """Returns (entry, is_new) or the error response to send instead."""
+        if refusal := not_writable():
+            return refusal
         try:
             return await replica.write(op, table, pk, sk or None, item, w)
         except QuorumNotReached as exc:
@@ -206,6 +249,55 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             return JSONResponse({"error": "bad_limit"}, status_code=BAD_REQUEST)
         return {"entries": [e.to_json() for e in replica.log.read_after(after, limit)]}
 
+    @app.get("/internal/scan")
+    async def scan(
+        after: str | None = None,
+        limit: Annotated[int, Query(ge=1)] = DEFAULT_SCAN_LIMIT,
+    ):
+        # Before recovery a leader may miss acknowledged writes: a migration would lose them.
+        if refusal := recovering():
+            return refusal
+        try:
+            start = decode_cursor(after) if after else None
+        except ValueError:
+            return JSONResponse({"error": "bad_cursor"}, status_code=BAD_REQUEST)
+        page = replica.store.scan(start, limit)
+        cursor = encode_cursor(page[-1]) if len(page) == limit else None
+        return {"entries": [e.to_json() for e in page], "next": cursor}
+
+    @app.post("/internal/import")
+    async def import_entries(body: ReplicateBody, w: Annotated[int, Query(ge=1)]):
+        if refusal := not_writable():
+            return refusal
+        try:
+            # An empty sk is no sk, as on the public write path.
+            entries = [replace(e.to_entry(), sk=e.sk or None) for e in body.entries]
+            copied, skipped = await replica.import_entries(entries, w)
+        except QuorumNotReached as exc:
+            error = {"error": "write_quorum_not_reached", "version": exc.entry.version}
+            return JSONResponse(error, status_code=UNAVAILABLE)
+        return {"copied": copied, "skipped": skipped}
+
+    @app.post("/internal/purge")
+    async def purge(body: PurgeBody):
+        # A ring without this shard would make every local key look foreign.
+        if settings.shard_id not in body.shards:
+            return JSONResponse({"error": "own_shard_not_in_ring"}, status_code=BAD_REQUEST)
+        ring = HashRing(body.vnodes)
+        for shard in body.shards:
+            ring.add(shard)
+
+        def owned(entry: Entry) -> bool:
+            return (
+                ring.node_for(f"{entry.table}{RING_KEY_SEPARATOR}{entry.pk}") == settings.shard_id
+            )
+
+        return {"dropped": replica.store.drop(owned)}
+
+    @app.get("/version")
+    async def version():
+        return {"version": settings.version, "built_at": settings.built_at}
+
     @app.get("/metrics")
     async def prometheus_metrics():
         return metrics_response(metrics_registry)
@@ -222,6 +314,7 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             "last_offset": replica.log.last_offset,
             "reads": replica.reads,
             "ready": replica.ready,
+            "version": settings.version,
         }
 
     return app

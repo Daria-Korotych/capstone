@@ -9,8 +9,7 @@ from mcp import Client
 from kv.coordinator.app import create_coordinator_app
 from kv.coordinator.registry import ReplicaRegistry
 from kv.mcp.server import build_server
-from kv.ring import HashRing
-from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
+from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, Settings
 from kv.shard.app import create_shard_app
 
 COORD_HOST = "coord:9000"
@@ -19,6 +18,7 @@ SHARD_ID = "shard-1"
 REPLICA_PORT = 8081
 N = 3
 CATALOG_FILE = "c.json"
+RING_FILE = "ring.json"
 AGENT_TABLE = "agent_notes"
 OTHER_TABLE = "users"
 AGENT_GLOB = "agent_*"
@@ -77,12 +77,12 @@ async def stack(tmp_path, public_key_b64, make_token):
         )
         apps[host] = create_shard_app(settings, client=internal)
         replicas.append(apps[host])
-    registry = ReplicaRegistry(
-        HashRing(DEFAULT_VNODES), DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, lambda: 0.0
-    )
+    registry = ReplicaRegistry(DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, lambda: 0.0)
     settings = Settings(
         role="coordinator",
         catalog_path=tmp_path / CATALOG_FILE,
+        ring_shards=(SHARD_ID,),
+        ring_state_path=tmp_path / RING_FILE,
         n=N,
         jwt_public_key=public_key_b64,
     )

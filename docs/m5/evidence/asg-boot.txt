@@ -1,0 +1,7 @@
+R10 shard-2 ASG boot, 2026-12-15T19:45:56Z
+shard-2 desired capacity 1 at 2026-12-15T19:46:03Z
+ready after 115s (3 alive, leader alive)
+{"replica_id":"r1","role":"leader","alive":true,"version":"c6d8bc78d7d7786f3f7228889659542f81d6148b"}
+{"replica_id":"r2","role":"follower","alive":true,"version":"c6d8bc78d7d7786f3f7228889659542f81d6148b"}
+{"replica_id":"r3","role":"follower","alive":true,"version":"c6d8bc78d7d7786f3f7228889659542f81d6148b"}
+8

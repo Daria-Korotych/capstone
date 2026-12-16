@@ -81,3 +81,34 @@ def test_old_put_does_not_resurrect():
     store.apply(_entry(DELETE_OFFSET, "delete"))
     assert store.apply(_entry(STALE_PUT_OFFSET)) is False
     assert store.get(TABLE, PK, SK).op == "delete"
+
+
+SCAN_KEYS = [("a", "p1", None), ("a", "p1", "s1"), ("a", "p2", None), ("b", "p0", None)]
+SCAN_LIMIT = 2
+
+
+def _keyed(offset: int, key: tuple[str, str, str | None], op: str = "put") -> Entry:
+    table, pk, sk = key
+    item = ITEM if op == "put" else None
+    return Entry(offset, op, table, pk, sk, item, TS, offset, "")  # type: ignore[arg-type]
+
+
+def test_scan_orders_by_key_and_starts_strictly_after_cursor():
+    store = VersionedStore()
+    for offset, key in enumerate(reversed(SCAN_KEYS), 1):
+        store.apply(_keyed(offset, key, "delete" if key == SCAN_KEYS[0] else "put"))
+    first = store.scan(None, SCAN_LIMIT)
+    assert [(e.table, e.pk, e.sk) for e in first] == SCAN_KEYS[:SCAN_LIMIT]
+    assert first[0].op == "delete"
+    last = first[-1]
+    rest = store.scan((last.table, last.pk, last.sk), len(SCAN_KEYS))
+    assert [(e.table, e.pk, e.sk) for e in rest] == SCAN_KEYS[SCAN_LIMIT:]
+
+
+def test_drop_removes_entries_not_kept():
+    store = VersionedStore()
+    for offset, key in enumerate(SCAN_KEYS, 1):
+        store.apply(_keyed(offset, key))
+    assert store.drop(lambda e: e.table == "a") == 1
+    assert store.get(*SCAN_KEYS[-1]) is None
+    assert store.live_count() == len(SCAN_KEYS) - 1

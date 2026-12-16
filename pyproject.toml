@@ -23,6 +23,7 @@ dev = [
     "respx",
     "ruff",
 ]
+ops = ["boto3"]
 
 [build-system]
 requires = ["hatchling"]

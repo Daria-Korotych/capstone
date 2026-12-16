@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterable
 from urllib.parse import quote
 
 import httpx
@@ -8,15 +8,13 @@ from prometheus_client import Counter
 
 from kv.coordinator.errors import ApiError
 from kv.coordinator.registry import ReplicaRecord, ReplicaRegistry
+from kv.coordinator.ringstate import RingState
 from kv.lww import lww_key
-from kv.ring import EmptyRingError
+from kv.ring import RING_KEY_SEPARATOR, EmptyRingError
 from kv.shard.log import Entry
 
 log = logging.getLogger(__name__)
 
-RING_KEY_SEPARATOR = (
-    "\x1f"  # ADR-0007: ring key is table + separator + pk; the sort key is not hashed
-)
 STATUS_OK = 200
 STATUS_CREATED = 201
 STATUS_NOT_FOUND = 404
@@ -34,16 +32,24 @@ class Missing:
 
 
 class ReplicatedBackend:
-    """Writes go to the shard leader with W; reads ask R replicas and repair stale ones."""
+    """Writes go to the shard leader with W; reads ask R replicas and repair stale ones.
+
+    While `previous` is set, a key whose owner changed is read from its previous owner, then from
+    its new owner, and the LWW winner answers: either one may hold an older copy or tombstone.
+    Both need R answers. Previous goes first: if the migration ends in between, the new owner
+    already has the key.
+    """
 
     def __init__(
         self,
+        ring: RingState,
         registry: ReplicaRegistry,
         client: httpx.AsyncClient,
         w: int,
         r: int,
         read_fallbacks: Counter | None = None,
     ) -> None:
+        self._ring = ring
         self._registry = registry
         self._client = client
         self._w = w
@@ -60,13 +66,22 @@ class ReplicatedBackend:
         return self._version(await self._write("DELETE", table, pk, sk))
 
     async def get(self, table: str, pk: str, sk: str | None) -> tuple[dict, int | None] | None:
-        winner = await self._read(table, pk, sk)
+        key = self._key(table, pk)
+        # Both owners are fixed before the first await: a migration may end during the reads.
+        shard, previous = self._owner(key), self._previous_owner(key)
+        owners = [shard] if previous in (None, shard) else [previous, shard]
+        winner = self._newest([await self._read(owner, table, pk, sk) for owner in owners])
         if winner is None or winner["op"] == "delete":
             return None
         return winner["item"], Entry.from_json(winner).hlc
 
     async def exists(self, table: str, pk: str, sk: str | None) -> bool:
         return await self.get(table, pk, sk) is not None
+
+    @staticmethod
+    def _newest(entries: Iterable[dict | None]) -> dict | None:
+        held = (e for e in entries if e is not None)
+        return max(held, key=lambda e: lww_key(Entry.from_json(e)), default=None)
 
     @staticmethod
     def _version(response: httpx.Response) -> int | None:
@@ -76,18 +91,28 @@ class ReplicatedBackend:
     async def drain(self) -> None:
         await asyncio.gather(*self._repairs)
 
-    def _shard(self, table: str, pk: str) -> str:
+    @staticmethod
+    def _key(table: str, pk: str) -> str:
+        return f"{table}{RING_KEY_SEPARATOR}{pk}"
+
+    def _owner(self, key: str) -> str:
         try:
-            return self._registry.shard_for_key(f"{table}{RING_KEY_SEPARATOR}{pk}")
+            return self._ring.owner(key)
         except EmptyRingError:
             raise ApiError(503, "no_shards") from None
+
+    def _previous_owner(self, key: str) -> str | None:
+        try:
+            return self._ring.previous_owner(key)
+        except EmptyRingError:  # a migration that started from an empty ring
+            return None
 
     @staticmethod
     def _url(replica: ReplicaRecord, table: str, pk: str) -> str:
         return f"{replica.url}/internal/items/{table}/{quote(pk, safe='')}"
 
     async def _write(self, method: str, table: str, pk: str, sk: str | None, **kwargs):
-        shard = self._shard(table, pk)
+        shard = self._owner(self._key(table, pk))
 
         def unavailable(cause: str) -> ApiError:
             return ApiError(503, "leader_unavailable", shard=shard, cause=cause)
@@ -113,9 +138,8 @@ class ReplicatedBackend:
             raise ApiError(502, "shard_unavailable", shard=shard, cause=upstream)
         return response
 
-    async def _read(self, table: str, pk: str, sk: str | None) -> dict | None:
-        """The LWW-winning entry among R answers (tombstones included), or None."""
-        shard = self._shard(table, pk)
+    async def _read(self, shard: str, table: str, pk: str, sk: str | None) -> dict | None:
+        """The LWW-winning entry among R answers of `shard` (tombstones included), or None."""
 
         def no_quorum(cause: str) -> ApiError:
             return ApiError(503, "read_quorum_not_reached", shard=shard, cause=cause)
@@ -146,11 +170,7 @@ class ReplicatedBackend:
                 self._read_fallbacks.labels(shard).inc(len(batch))
         if len(answered) < self._r:
             raise no_quorum(", ".join(failures))
-        winner = max(
-            (e for _, e in answered if e is not None),
-            key=lambda e: lww_key(Entry.from_json(e)),
-            default=None,
-        )
+        winner = self._newest(e for _, e in answered)
         if winner is not None:
             winning_key = lww_key(Entry.from_json(winner))
             for rep, entry in answered:

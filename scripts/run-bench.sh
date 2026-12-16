@@ -4,6 +4,8 @@
 # delete it by hand afterwards).
 # Optional env (defaults reproduce M2): WORKLOADS, THREAD_COUNTS (space-separated), EVIDENCE_DIR, MILESTONE,
 # SKIP_LOAD=1 (data already loaded; quorum changes do not touch replicas), OPERATION_COUNT (overrides the workload's).
+# A THREAD_COUNTS entry may be <threads>:<seconds>: that run stops after <seconds> (YCSB maxexecutiontime), so set an
+# OPERATION_COUNT it cannot reach first. Used by scripts/m5/scaling-bench.sh.
 # Signs its own bench token with the private key at $KV_JWT_KEY (default ~/.config/kv/jwt-ed25519.pem).
 set -euo pipefail
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -157,9 +159,11 @@ workload_prop() { grep "^$2=" "$DIR/../bench/workloads/$1" | cut -d= -f2; }
 } > "$EVIDENCE_DIR/conditions.txt"
 
 for workload in "${WORKLOADS[@]}"; do
-  for threads in "${THREAD_COUNTS[@]}"; do
+  for entry in "${THREAD_COUNTS[@]}"; do
+    threads=${entry%%:*}
+    max_s=; [ "$entry" = "$threads" ] || max_s=${entry#*:}
     out="$EVIDENCE_DIR/$workload-t$threads.txt"
-    ycsb -t -P "/workloads/$workload" -threads "$threads" ${OPERATION_COUNT:+-p "operationcount=$OPERATION_COUNT"} > "$out"
+    ycsb -t -P "/workloads/$workload" -threads "$threads" ${OPERATION_COUNT:+-p "operationcount=$OPERATION_COUNT"} ${max_s:+-p "maxexecutiontime=$max_s"} > "$out"
     awk -F', ' -v run="$workload t$threads" '
       /^\[OVERALL\], Throughput/ { tp = $3 }
       /^\[(READ|UPDATE)\], 50thPercentileLatency/ { p50[substr($1, 2, length($1) - 2)] = $3 }

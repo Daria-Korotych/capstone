@@ -29,6 +29,7 @@ LEADER_ENTRIES = 150
 FOLLOWER_ENTRIES = 50
 MISSING_ENTRIES = LEADER_ENTRIES - FOLLOWER_ENTRIES
 PAGE = 30
+BUILD_VERSION = "0123abc"
 
 
 def make_settings(tmp_path, name, role, url, **kw):
@@ -82,7 +83,7 @@ async def run_loop(client, settings, replica, membership, on_tick=noop, wait=LOO
 
 
 def test_heartbeat_body_carries_offset(tmp_path):
-    settings = make_settings(tmp_path, FOLLOWER_ID, "follower", FOLLOWER_URL)
+    settings = make_settings(tmp_path, FOLLOWER_ID, "follower", FOLLOWER_URL, version=BUILD_VERSION)
     app = create_shard_app(settings, client=httpx.AsyncClient())
     replica = app.state.replica
     replica.apply_entries(
@@ -99,6 +100,7 @@ def test_heartbeat_body_carries_offset(tmp_path):
         "incarnation": INCARNATION,
         "last_offset": 2,
         "last_ts": LAST_TS,
+        "version": BUILD_VERSION,
     }
 
 

@@ -5,7 +5,6 @@ from threading import Lock
 from typing import Literal
 
 from kv.coordinator.models import FollowerAck, ReplicaHeartbeat, ReplicaView, ShardView
-from kv.ring import HashRing
 
 
 @dataclass
@@ -23,6 +22,7 @@ class ReplicaRecord:
     # False after a restart until this replica reaches the leader's ack: a truncated log
     # would otherwise hide behind a stale-high ack.
     acks_trusted: bool = True
+    version: str | None = None
 
 
 class ReplicaRegistry:
@@ -30,12 +30,10 @@ class ReplicaRegistry:
 
     def __init__(
         self,
-        ring: HashRing,
         dead_after_s: float,
         max_lag: int,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._ring = ring
         self._dead_after_s = dead_after_s
         self._max_lag = max_lag
         self._clock = clock
@@ -44,7 +42,7 @@ class ReplicaRegistry:
         self._lock = Lock()  # sync handlers run in a threadpool
 
     def heartbeat(self, hb: ReplicaHeartbeat) -> tuple[bool, ShardView]:
-        """(is_new_replica, shard view). The shard joins the ring on its first replica."""
+        """(is_new_replica, shard view). Ring membership is explicit (ADR-0020), not set here."""
         now = self._clock()
         with self._lock:
             replicas = self._shards.setdefault(hb.shard_id, {})
@@ -61,8 +59,8 @@ class ReplicaRegistry:
                     hb.last_ts,
                     now,
                     follower_acks=hb.follower_acks,
+                    version=hb.version,
                 )
-                self._ring.add(hb.shard_id)
             else:
                 if rec.incarnation != hb.incarnation:
                     rec.restarts += 1
@@ -74,12 +72,16 @@ class ReplicaRegistry:
                 rec.last_ts = hb.last_ts
                 rec.last_seen = now
                 rec.follower_acks = hb.follower_acks
+                rec.version = hb.version
             return is_new, self._view(hb.shard_id, now)
 
-    def shard_for_key(self, key: str) -> str:
-        """Raises EmptyRingError when no shard is registered."""
+    def ready(self, shard_id: str, n: int) -> bool:
+        """An alive leader and at least n alive replicas: the shard may join the ring."""
+        now = self._clock()
         with self._lock:
-            return self._ring.node_for(key)
+            replicas = self._shards.get(shard_id, {}).values()
+            alive = sum(self._alive(rec, now) for rec in replicas)
+            return self._leader(shard_id, now) is not None and alive >= n
 
     def leader(self, shard_id: str) -> ReplicaRecord | None:
         now = self._clock()
@@ -125,7 +127,6 @@ class ReplicaRegistry:
         with self._lock:
             self._shards.pop(shard_id, None)
             self._read_counters.pop(shard_id, None)
-            self._ring.remove(shard_id)
 
     def _alive(self, rec: ReplicaRecord, now: float) -> bool:
         return now - rec.last_seen <= self._dead_after_s
@@ -181,6 +182,7 @@ class ReplicaRegistry:
                     last_offset=rec.last_offset,
                     lag_records=lag_records,
                     lag_seconds=lag_seconds,
+                    version=rec.version,
                 )
             )
         return ShardView(shard_id=shard_id, replicas=views)

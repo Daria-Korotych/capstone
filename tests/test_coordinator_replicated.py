@@ -1,41 +1,40 @@
-import asyncio
 import logging
 import time
 from collections import Counter
 from datetime import datetime, timedelta
-from urllib.parse import quote
 
 import pytest
-from cluster import asgi_router, heartbeat_round
+from cluster import (
+    CATALOG_FILE,
+    CREATED,
+    EVENTS_TABLE,
+    ITEM_V1,
+    ITEM_V2,
+    LEADER_SUFFIX,
+    OK,
+    PK,
+    REPLICA_SUFFIXES,
+    RING_FILE,
+    SHARD_IDS,
+    TABLE,
+    USERS,
+    Cluster,
+    N,
+    eventually,
+    host_of,
+    item_url,
+    replica_id,
+    started,
+)
 from fastapi.testclient import TestClient
 
 from kv.coordinator.app import create_coordinator_app
-from kv.coordinator.registry import ReplicaRegistry
-from kv.coordinator.replicated import RING_KEY_SEPARATOR
 from kv.hlc import physical_ms
-from kv.ring import HashRing
-from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
-from kv.shard.app import create_shard_app
+from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_VERSION, Settings
 from kv.shard.log import Entry
 
-COORD_HOST = "coord:9000"
-COORD_URL = f"http://{COORD_HOST}"
-SHARD_IDS = ("shard-1", "shard-2")
-REPLICA_SUFFIXES = ("r1", "r2", "r3")
-LEADER_SUFFIX = "r1"
-REPLICA_PORT = 8081
-N = 3
-CATALOG_FILE = "c.json"
-REPLICATE_TIMEOUT_S = 0.2
 PAST_DEAD_S = DEFAULT_DEAD_AFTER_S + 1
-TABLE = "users"
-USERS = {"name": TABLE, "partition_key": "user_id"}
-EVENTS_TABLE = "events"
-EVENTS = {"name": EVENTS_TABLE, "partition_key": "user_id", "sort_key": "ts"}
 SORT_KEYS = ("t1", "t2")
-PK = "u1"
-ITEM_V1 = {"name": "v1"}
-ITEM_V2 = {"name": "v2"}
 SPECIAL_PK = "a/b?c#d %25 ключ"
 UNKNOWN_TABLE = "nope"
 EMPTY_PK_URL = f"/tables/{TABLE}/items/"
@@ -50,10 +49,8 @@ NEXT_READ_FIRST_INDEX = 1
 ONE_FALLBACK = 1
 CLIENT_CALL_PLUS_LEADER_ATTEMPT = 2
 LEADER_ATTEMPTS = 1
-POLL_DEADLINE_S = 5.0
-POLL_STEP_S = 0.01
 BAD_URLS = ["", "s1:8000", "ftp://s1", "http://", "not a url", "http://[", "http://:80"]
-CREATED, OK, NO_CONTENT = 201, 200, 204
+NO_CONTENT = 204
 BAD_REQUEST, NOT_FOUND, UNAVAILABLE = 400, 404, 503
 WEAK_HEADER = "X-Kv-Quorum"
 WEAK = "weak"
@@ -62,122 +59,6 @@ WRITTEN_AT = "X-Kv-Written-At"
 MS_PER_S = 1000
 WRITTEN_AT_TOLERANCE_S = 60
 WRITTEN_AT_ROUNDING_S = 1
-
-
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def replica_id(shard_id: str, suffix: str) -> str:
-    return f"{shard_id}-{suffix}"
-
-
-def host_of(rid: str) -> str:
-    return f"{rid}:{REPLICA_PORT}"
-
-
-class Cluster:
-    """Coordinator + 2 shards x 3 replicas in-process; heartbeats are driven by `tick`."""
-
-    def __init__(self, tmp_path):
-        self.tmp_path = tmp_path
-        self.apps = {}
-        self.down = set()
-        self.http = asgi_router(self.apps, self.down)
-        self.clock = FakeClock()
-        self.replicas = {}
-        for shard_id in SHARD_IDS:
-            for suffix in REPLICA_SUFFIXES:
-                self.start_replica(shard_id, suffix)
-        self.coordinator = None
-
-    def start_replica(self, shard_id: str, suffix: str, **overrides):
-        rid = replica_id(shard_id, suffix)
-        settings = Settings(
-            role="shard",
-            shard_id=shard_id,
-            replica_id=rid,
-            replica_role="leader" if suffix == LEADER_SUFFIX else "follower",
-            advertise_url=f"http://{host_of(rid)}",
-            data_dir=self.tmp_path / rid,
-            replicate_timeout_s=REPLICATE_TIMEOUT_S,
-            n=N,
-            **overrides,
-        )
-        app = create_shard_app(settings, client=self.http)
-        self.apps[host_of(rid)] = self.replicas[rid] = app
-        self.down.discard(host_of(rid))
-        return app
-
-    def stop(self, rid: str) -> None:
-        self.down.add(host_of(rid))
-
-    def start_coordinator(self, **overrides):
-        settings = Settings(
-            role="coordinator", catalog_path=self.tmp_path / CATALOG_FILE, n=N, **overrides
-        )
-        registry = ReplicaRegistry(
-            HashRing(DEFAULT_VNODES), DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, self.clock
-        )
-        self.coordinator = create_coordinator_app(settings, registry=registry, client=self.http)
-        self.apps[COORD_HOST] = self.coordinator
-        return self.coordinator
-
-    async def tick(self, *rids: str) -> None:
-        """Heartbeat from the given replicas, default: every replica not stopped."""
-        rids = rids or [r for r in self.replicas if host_of(r) not in self.down]
-        await heartbeat_round(self.http, COORD_URL, [self.replicas[r] for r in rids])
-
-    async def drain(self) -> None:
-        await self.coordinator.state.backend.drain()
-
-    def store(self, rid: str):
-        return self.replicas[rid].state.replica.store
-
-    def owner(self, pk: str, table: str = TABLE) -> str:
-        return self.coordinator.state.registry.shard_for_key(f"{table}{RING_KEY_SEPARATOR}{pk}")
-
-    async def close(self) -> None:
-        for app in self.replicas.values():
-            await app.state.replica.replicator.close()
-        await self.http.aclose()
-
-    def __getattr__(self, method):
-        """cluster.get(path) etc. call the coordinator."""
-        if method not in {"get", "put", "head", "delete", "post"}:
-            raise AttributeError(method)
-        return lambda path, **kw: getattr(self.http, method)(COORD_URL + path, **kw)
-
-
-async def started(cluster: Cluster, **overrides) -> Cluster:
-    cluster.start_coordinator(**overrides)
-    await cluster.tick()
-    for table in (USERS, EVENTS):
-        assert (await cluster.post("/tables", json=table)).status_code in (CREATED, OK)
-    return cluster
-
-
-@pytest.fixture
-async def cluster(tmp_path):
-    c = Cluster(tmp_path)
-    await started(c)
-    yield c
-    await c.close()
-
-
-def item_url(pk: str = PK, table: str = TABLE) -> str:
-    return f"/tables/{table}/items/{quote(pk, safe='')}"
-
-
-async def eventually(condition) -> None:
-    deadline = time.monotonic() + POLL_DEADLINE_S
-    while not condition():
-        assert time.monotonic() < deadline, "condition not reached in time"
-        await asyncio.sleep(POLL_STEP_S)
 
 
 async def test_put_then_get_quorum(cluster):
@@ -420,9 +301,9 @@ async def test_special_pk_roundtrip_through_replicas(cluster):
 async def test_coordinator_restart_recovers(cluster):
     assert (await cluster.put(item_url(), json=ITEM_V1)).status_code == CREATED
     cluster.start_coordinator()
-    response = await cluster.get(item_url())
+    response = await cluster.get(item_url())  # ring is explicit; replicas not heard from yet
     assert response.status_code == UNAVAILABLE
-    assert response.json() == {"error": "no_shards"}
+    assert response.json()["error"] == "read_quorum_not_reached"
     await cluster.tick()
     assert (await cluster.get(item_url())).json()["name"] == ITEM_V1["name"]
 
@@ -465,6 +346,9 @@ async def test_health_reports_quorum(cluster):
         "n": N,
         "w": 2,
         "r": 2,
+        "version": DEFAULT_VERSION,
+        "ring": list(SHARD_IDS),
+        "migration": "idle",
     }
 
 
@@ -475,6 +359,7 @@ async def test_shards_api(cluster):
     view = listed[0]["replicas"]
     assert [r["replica_id"] for r in view] == [replica_id(owner, s) for s in REPLICA_SUFFIXES]
     assert all(not r["url"].endswith("/") for r in view)
+    assert all(r["version"] == DEFAULT_VERSION for r in view)
     assert (await cluster.delete(f"/shards/{owner}")).status_code == NO_CONTENT
     assert (await cluster.delete(f"/shards/{owner}")).status_code == NO_CONTENT
     assert [v["shard_id"] for v in (await cluster.get("/shards")).json()] == [SHARD_IDS[1]]
@@ -497,7 +382,11 @@ async def test_heartbeat_rejects_bad_url(cluster, url):
 
 
 def test_sharded_mode_builds_its_own_client(tmp_path):
-    settings = Settings(role="coordinator", catalog_path=tmp_path / CATALOG_FILE)
+    settings = Settings(
+        role="coordinator",
+        catalog_path=tmp_path / CATALOG_FILE,
+        ring_state_path=tmp_path / RING_FILE,
+    )
     with TestClient(create_coordinator_app(settings)) as client:  # runs the lifespan
         assert client.post("/tables", json=USERS).status_code == CREATED
         response = client.get(item_url())

@@ -1,0 +1,33 @@
+{
+  "id": "20261215T232502Z-scale_up",
+  "created_at": "2026-12-15T23:25:02Z",
+  "action": "scale_up",
+  "reasoning": "p99 координатора зараз 0.598 s, а мінімум за останні 2 хв становить 0.494 s: увесь час вище порога 0.150 s, тож умову scale_up (p99 > 150 ms протягом 2 хв) виконано. Алерт HighP99 у стані firing. У кільці 1 шард, отже є куди масштабувати. Міграція не триває (kv_migration_active = 0), за останні 10 хв її не було (max_over_time = 0) і кільце не змінювалося (changes = 0), тож cooldown 5 хв не порушено. Застереження: причину затримки не встановлено, а міграція ключів на shard-2 може тимчасово додати навантаження на shard-1.",
+  "evidence": [
+    {
+      "query": "histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{role=\"coordinator\"}[1m])))",
+      "value": 0.5978571428571448
+    },
+    {
+      "query": "min_over_time(histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{role=\"coordinator\"}[1m])))[2m:15s])",
+      "value": 0.49419432548179876
+    },
+    {
+      "query": "kv_ring_shards",
+      "value": 1.0
+    },
+    {
+      "query": "kv_migration_active",
+      "value": 0.0
+    },
+    {
+      "query": "max_over_time(kv_migration_active[10m])",
+      "value": 0.0
+    },
+    {
+      "query": "changes(kv_ring_shards[10m])",
+      "value": 0.0
+    }
+  ],
+  "status": "rejected"
+}

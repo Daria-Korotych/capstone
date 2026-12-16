@@ -82,6 +82,8 @@ jobs:
         name: Deploy app
         env:
           OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+          # The runner cannot read the ring before this step opens its CI rule; deploy is a reset (spec R3).
+          FORCE_RESET: "1"
         run: |
           IP=$(curl -sf --max-time 5 https://checkip.amazonaws.com | tr -d '[:space:]' || true)
           [ -n "$IP" ] || { echo "::error::cannot detect runner IP"; exit 1; }
@@ -116,6 +118,8 @@ jobs:
         if: always() && steps.deploy.outcome != 'skipped'
         env:
           OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+          # The rule must go even when the coordinator is unreachable.
+          FORCE_RESET: "1"
         run: |
           # stdout carries CoordinatorUrl, which must not reach the public log.
           scripts/deploy-app.sh "$OWNER" "$IMAGE_TAG" >/dev/null

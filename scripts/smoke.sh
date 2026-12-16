@@ -9,7 +9,6 @@ for tool in curl jq; do
 done
 
 base="${1:?usage: smoke.sh <coordinator-url>}"
-expected_shards=2
 expected_replicas=3
 restart_service=shard-1-r2
 restart_shard=shard-1
@@ -39,17 +38,19 @@ kv() { curl -H "Authorization: Bearer $token" "$@"; }
 # docker-compose.yml refuses to parse without KV_JWT_PUBLIC_KEY; ps/stop/start never use its value.
 compose() { KV_JWT_PUBLIC_KEY=${KV_JWT_PUBLIC_KEY:-unused} docker compose "$@"; }
 
+# Only ring shards must be up: /shards keeps a shard whose replicas all died until DELETE /shards/{id}.
+# One ring shard right after an AWS deploy, two in docker compose.
 deadline=$((SECONDS + wait_timeout_s))
-until [ "$(curl -sf "$base/shards" | jq length 2>/dev/null || true)" = "$expected_shards" ]; do
-  [ "$SECONDS" -lt "$deadline" ] || fail "fewer than $expected_shards shards registered after ${wait_timeout_s}s"
+until ring=$(curl -sf "$base/health" | jq -ce '.ring | select(length > 0)' 2>/dev/null); do
+  [ "$SECONDS" -lt "$deadline" ] || fail "coordinator /health has no ring after ${wait_timeout_s}s"
   sleep "$poll_interval_s"
 done
 
-# Every replica must be registered and alive, not just the shards.
-all_alive='all(.[]; (.replicas | length) == '"$expected_replicas"' and all(.replicas[]; .alive))'
+# Every replica of every ring shard must be registered and alive.
+ring_alive='. as $views | all($ring[]; . as $s | any($views[]; .shard_id == $s and (.replicas | length) == '"$expected_replicas"' and all(.replicas[]; .alive)))'
 deadline=$((SECONDS + wait_timeout_s))
-until curl -sf "$base/shards" | jq -e "$all_alive" >/dev/null 2>&1; do
-  [ "$SECONDS" -lt "$deadline" ] || fail "not all $expected_replicas replicas of every shard are alive after ${wait_timeout_s}s"
+until curl -sf "$base/shards" | jq -e --argjson ring "$ring" "$ring_alive" >/dev/null 2>&1; do
+  [ "$SECONDS" -lt "$deadline" ] || fail "not all $expected_replicas replicas of every ring shard ($ring) are alive after ${wait_timeout_s}s"
   sleep "$poll_interval_s"
 done
 

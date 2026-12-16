@@ -1,0 +1,49 @@
+{
+  "id": "20261215T235544Z-none",
+  "created_at": "2026-12-15T23:55:44Z",
+  "action": "none",
+  "reasoning": "Cooldown ще діє: остання активна міграція була 201 с тому (< 300 с), max_over_time(kv_migration_active[5m]) = 1. Поточний p99 = 0.050 с, тож scale_up не потрібен. Ring = 1, тож scale_down як зміна ring уже не застосовний. Схоже на невдалу міграцію 2 → 1: ring = 1, але за 10 хв скопійовано 0 ключів, shard-1 має 52404 ключі, а shard-2 досі тримає 52597. До масштабування shard-1 мав 105001 ключ. Лідер shard-2 (r1) недоступний: kv_replica_up = 0. Причина невдачі є висновком з метрик, логи не перевірено. Rebalance зараз порушив би cooldown і, ймовірно, знову впав би без лідера. НЕ видаляти shard-2 та його дані: на shard-1 цих 52597 ключів, судячи з кількості, немає. Спершу відновити shard-2 r1, після cooldown повторити перевірку і тоді розглянути rebalance.",
+  "evidence": [
+    {
+      "query": "time() - max_over_time((timestamp(kv_migration_active == 1))[1h:15s])",
+      "value": 201.1159999370575
+    },
+    {
+      "query": "max_over_time(kv_migration_active[5m])",
+      "value": 1.0
+    },
+    {
+      "query": "kv_migration_active",
+      "value": 0.0
+    },
+    {
+      "query": "kv_ring_shards",
+      "value": 1.0
+    },
+    {
+      "query": "histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{role=\"coordinator\"}[1m])))",
+      "value": 0.04999166666666666
+    },
+    {
+      "query": "increase(kv_migration_keys_total{result=\"copied\"}[10m])",
+      "value": 0.0
+    },
+    {
+      "query": "kv_replica_up{shard=\"shard-2\",replica=\"r1\"}",
+      "value": 0.0
+    },
+    {
+      "query": "max(kv_replica_items{shard=\"shard-1\"})",
+      "value": 52404.0
+    },
+    {
+      "query": "max(kv_replica_items{shard=\"shard-2\"})",
+      "value": 52597.0
+    },
+    {
+      "query": "max by (shard) (max_over_time(kv_replica_items{shard=\"shard-1\"}[1h]))",
+      "value": 105001.0
+    }
+  ],
+  "status": "proposed"
+}

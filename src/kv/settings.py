@@ -14,6 +14,8 @@ ENV_PREFIX = "KV_"
 DEFAULT_VNODES = 200
 DEFAULT_MODE: Mode = "sharded"
 DEFAULT_CATALOG_PATH = Path("/data/catalog.json")
+DEFAULT_RING_STATE_PATH = Path("/data/ring.json")
+DEFAULT_VERSION = "dev"
 DEFAULT_HEARTBEAT_S = 2.0
 DEFAULT_DATA_DIR = Path("/data")
 DEFAULT_DEAD_AFTER_S = 6.0
@@ -53,6 +55,10 @@ class Settings:
     http_pool_size: int = DEFAULT_HTTP_POOL_SIZE
     # One base64 line (DER of the Ed25519 public key); None leaves /tables open (tests only).
     jwt_public_key: str | None = None
+    ring_shards: tuple[str, ...] = ()
+    ring_state_path: Path = DEFAULT_RING_STATE_PATH
+    version: str = DEFAULT_VERSION
+    built_at: str = DEFAULT_VERSION
 
 
 def _choice(
@@ -62,6 +68,10 @@ def _choice(
     if value not in allowed:
         raise ValueError(f"{ENV_PREFIX}{name} must be one of {allowed}, got {value!r}")
     return value
+
+
+def _csv(raw: str) -> tuple[str, ...]:
+    return tuple(item for item in (part.strip() for part in raw.split(",")) if item)
 
 
 def _bool(raw: str, name: str) -> bool:
@@ -99,6 +109,10 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         catchup=opt("CATCHUP", lambda v: _bool(v, "CATCHUP"), True),
         http_pool_size=opt("HTTP_POOL_SIZE", int, DEFAULT_HTTP_POOL_SIZE),
         jwt_public_key=opt("JWT_PUBLIC_KEY"),
+        ring_shards=opt("RING_SHARDS", _csv, ()),
+        ring_state_path=opt("RING_STATE_PATH", Path, DEFAULT_RING_STATE_PATH),
+        version=opt("VERSION", str, DEFAULT_VERSION),
+        built_at=opt("BUILT_AT", str, DEFAULT_VERSION),
     )
     for name in ("w", "r"):
         if not 1 <= getattr(settings, name) <= settings.n:
@@ -107,4 +121,10 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         raise ValueError(f"{ENV_PREFIX}HTTP_POOL_SIZE must be >= 1")
     if settings.role == ROLE_COORDINATOR and not settings.jwt_public_key:
         raise ValueError(f"{ENV_PREFIX}JWT_PUBLIC_KEY is required for the coordinator")
+    if (
+        settings.role == ROLE_COORDINATOR
+        and settings.mode == "sharded"
+        and not settings.ring_shards
+    ):
+        raise ValueError(f"{ENV_PREFIX}RING_SHARDS is required for a sharded coordinator")
     return settings

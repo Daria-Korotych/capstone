@@ -13,6 +13,7 @@ tags:
   - name: tables
   - name: items
   - name: shards
+  - name: ring
   - name: health
   - name: observability
 paths:
@@ -361,6 +362,99 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+  /version:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
+    get:
+      tags: [health]
+      operationId: getVersion
+      summary: Build version of the coordinator (no authentication)
+      responses:
+        '200':
+          description: Version and build time from KV_VERSION and KV_BUILT_AT
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Version'
+  /ring:
+    parameters:
+      - $ref: '#/components/parameters/XTraceIdRequest'
+    get:
+      tags: [ring]
+      operationId: getRing
+      security:
+        - bearerAuth: []
+      summary: Routing ring and migration status (scope admin)
+      responses:
+        '200':
+          description: Current ring
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ring'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags: [ring]
+      operationId: putRing
+      security:
+        - bearerAuth: []
+      summary: Replace the ring and start moving keys to their new owners (scope admin)
+      description: >-
+        Heartbeats never change the ring; only this call does. Every listed shard must have an alive leader and N alive replicas. Until the migration is idle, a key whose owner changed is read from both its previous and its new owner and the newest version wins; both need a read quorum.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shards]
+              additionalProperties: false
+              properties:
+                shards:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '202':
+          description: Ring switched, migration started
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ring'
+        '400':
+          description: 'Malformed body (bad_request), an empty shard list (empty_ring), or a shard that is not ready (shard_not_ready, with "shard").'
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: A migration is still running (migration_running)
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/XTraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /metrics:
     parameters:
@@ -594,6 +688,9 @@ components:
           description: Leader only. Highest offset each follower acknowledged, by replica_id; lag is measured from this one snapshot.
           additionalProperties:
             $ref: '#/components/schemas/FollowerAck'
+        version:
+          type: string
+          description: Build version of the replica image (git SHA), as in its GET /version.
     FollowerAck:
       type: object
       required: [offset, ts]
@@ -630,6 +727,9 @@ components:
           type: number
           minimum: 0
           description: Seconds of lag derived from the same source as lag_records (leader follower_acks, fallback max alive offset); 0 when lag_records is 0.
+        version:
+          type: [string, 'null']
+          description: Build version from the replica's last heartbeat; null if it sent none.
     ShardView:
       type: object
       required: [shard_id, replicas]
@@ -642,7 +742,7 @@ components:
             $ref: '#/components/schemas/ReplicaView'
     Health:
       type: object
-      required: [status, mode, shards, n, w, r]
+      required: [status, mode, shards, n, w, r, version, ring, migration]
       properties:
         status:
           type: string
@@ -666,6 +766,61 @@ components:
           type: integer
           minimum: 1
           description: Read quorum (KV_R).
+        version:
+          type: string
+          description: Build version (KV_VERSION).
+        ring:
+          type: array
+          items:
+            type: string
+          description: Shards in the routing ring.
+        migration:
+          type: string
+          enum: [idle, running, failed]
+          description: State of the last ring migration. While it is not idle, shards outside the ring may still hold keys.
+    Version:
+      type: object
+      required: [version, built_at]
+      properties:
+        version:
+          type: string
+        built_at:
+          type: string
+    Ring:
+      type: object
+      required: [shards, previous, migration]
+      properties:
+        shards:
+          type: array
+          items:
+            type: string
+        previous:
+          description: The ring being migrated from; null when no migration is unfinished.
+          type: [array, 'null']
+          items:
+            type: string
+        migration:
+          type: object
+          required: [state, copied, skipped, total, started_at, finished_at, error]
+          properties:
+            state:
+              type: string
+              enum: [idle, running, failed]
+            copied:
+              type: integer
+              minimum: 0
+            skipped:
+              type: integer
+              minimum: 0
+            total:
+              type: integer
+              minimum: 0
+            started_at:
+              type: [string, 'null']
+            finished_at:
+              type: [string, 'null']
+            error:
+              type: [string, 'null']
     Error:
       type: object
       required: [error]

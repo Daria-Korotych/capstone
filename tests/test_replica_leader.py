@@ -9,9 +9,9 @@ from kv.settings import Settings
 from kv.shard.app import LOG_FILE, create_shard_app
 from kv.shard.heartbeat import heartbeat_body
 from kv.shard.leader import FollowerLink, recover
-from kv.shard.log import ReplicationLog
+from kv.shard.log import Entry, ReplicationLog
 from kv.shard.membership import ReplicaInfo
-from kv.shard.replica import Replica
+from kv.shard.replica import QuorumNotReached, Replica
 from kv.storage import VersionedStore
 
 SHARD_ID = "s1"
@@ -351,3 +351,102 @@ async def test_restart_never_reissues_smaller_hlc(tmp_path):
     reborn = solo_replica(tmp_path, lambda: CLOCK_START_MS - CLOCK_BEHIND_MS)
     entry, _ = await reborn.write("put", TABLE, PK, None, {"n": RESTART_WRITES}, 1)
     assert entry.hlc > old_max
+
+
+OLD_HLC = 1_000 << 16
+FUTURE_HLC = (CLOCK_START_MS + CLOCK_BEHIND_MS) << 16
+SOURCE_REPLICA_ID = "shard-1-r1"
+SOURCE_OFFSET = 42
+SOURCE_TS = 1.0
+W = 2
+
+
+def entry(hlc=OLD_HLC, op="put", replica_id=SOURCE_REPLICA_ID):
+    item = ITEM if op == "put" else None
+    return Entry(SOURCE_OFFSET, op, TABLE, PK, None, item, SOURCE_TS, hlc, replica_id)
+
+
+@pytest.fixture
+def leader(tmp_path):
+    return solo_replica(tmp_path, lambda: CLOCK_START_MS)
+
+
+async def test_import_keeps_original_hlc(leader):
+    copied, skipped = await leader.import_entries([entry()], W)
+    assert (copied, skipped) == (1, 0)
+    stored = leader.store.get(TABLE, PK, None)
+    assert (stored.hlc, stored.replica_id, stored.ts) == (OLD_HLC, SOURCE_REPLICA_ID, SOURCE_TS)
+    assert stored.offset == leader.log.last_offset == 1
+
+
+async def test_import_skips_older_than_local(leader):
+    await leader.write("put", TABLE, PK, None, {"v": "new"}, W)
+    assert await leader.import_entries([entry()], W) == (0, 1)
+    assert leader.log.last_offset == 1
+
+
+async def test_import_tombstone_beats_older_put(leader):
+    await leader.import_entries([entry()], W)
+    assert await leader.import_entries([entry(OLD_HLC + 1, op="delete")], W) == (1, 0)
+    assert leader.store.get(TABLE, PK, None).op == "delete"
+
+
+async def test_import_advances_clock(leader):
+    await leader.import_entries([entry(FUTURE_HLC)], W)
+    written, _ = await leader.write("put", TABLE, PK, None, ITEM, W)
+    assert written.hlc > FUTURE_HLC
+
+
+async def test_import_quorum_failure_raises(leader):
+    leader.replicator = NeverAcked()
+    with pytest.raises(QuorumNotReached):
+        await leader.import_entries([entry()], W)
+
+
+async def test_import_replicates_to_followers(cluster):
+    net, apps = cluster
+    response = await net.client.post(
+        f"http://{LEADER_HOST}/internal/import",
+        params={"w": N},
+        json={"entries": [entry().to_json()]},
+    )
+    assert response.json() == {"copied": 1, "skipped": 0}
+    for fid in FOLLOWER_IDS:
+        assert apps[fid].state.replica.store.get(TABLE, PK, None).hlc == OLD_HLC
+
+
+class NeverAcked:
+    async def replicate(self, entry, needed, timeout):
+        return False
+
+
+async def test_import_retry_after_failed_quorum_still_needs_quorum(leader):
+    leader.replicator = NeverAcked()
+    with pytest.raises(QuorumNotReached):
+        await leader.import_entries([entry()], W)
+    with pytest.raises(QuorumNotReached):
+        await leader.import_entries([entry()], W)
+    leader.replicator = AlwaysAcked()
+    assert await leader.import_entries([entry()], W) == (0, 1)
+    assert leader.log.last_offset == 1
+
+
+async def import_once(net, w):
+    return await net.client.post(
+        f"http://{LEADER_HOST}/internal/import",
+        params={"w": w},
+        json={"entries": [entry().to_json()]},
+    )
+
+
+async def test_import_retry_waits_for_followers_to_hold_entry(cluster):
+    net, apps = cluster
+    net.down |= {F1_HOST, F2_HOST}
+    assert (await import_once(net, W)).status_code == UNAVAILABLE
+    net.down = {F1_HOST}
+    assert (await import_once(net, N)).status_code == UNAVAILABLE
+    net.down.clear()
+    retried = await import_once(net, N)
+    assert retried.json() == {"copied": 0, "skipped": 1}
+    for fid in FOLLOWER_IDS:
+        assert apps[fid].state.replica.store.get(TABLE, PK, None).hlc == OLD_HLC

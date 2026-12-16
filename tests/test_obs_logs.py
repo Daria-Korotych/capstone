@@ -4,7 +4,7 @@ import re
 from urllib.parse import quote
 
 import pytest
-from test_coordinator_replicated import (
+from cluster import (
     CREATED,
     ITEM_V1,
     PK,

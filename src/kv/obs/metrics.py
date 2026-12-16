@@ -8,6 +8,7 @@ from prometheus_client import CollectorRegistry, Counter, Histogram, generate_la
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.exposition import CONTENT_TYPE_LATEST
 
+from kv.coordinator.ringstate import RUNNING, RingState
 from kv.storage import VersionedStore
 
 if TYPE_CHECKING:
@@ -36,6 +37,25 @@ class CoordinatorMetrics:
             "kv_read_fallbacks_total", "Reads that fell back to another replica",
             ("shard",), registry=registry,
         )  # fmt: skip
+        self.migration_keys = Counter(
+            "kv_migration_keys_total", "Keys handled by ring migration: copied or skipped",
+            ("result",), registry=registry,
+        )  # fmt: skip
+
+
+class RingCollector:
+    """Ring size and migration activity, read from the ring state at scrape time."""
+
+    def __init__(self, ring: RingState) -> None:
+        self._ring = ring
+
+    def collect(self) -> Iterable[GaugeMetricFamily]:
+        ring = self._ring.to_json()  # one consistent snapshot
+        running = ring["migration"]["state"] == RUNNING
+        return [
+            GaugeMetricFamily("kv_ring_shards", "Shards in the routing ring", len(ring["shards"])),
+            GaugeMetricFamily("kv_migration_active", "1 while a migration runs", int(running)),
+        ]
 
 
 class RegistryCollector:

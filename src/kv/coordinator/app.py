@@ -14,14 +14,20 @@ from kv.auth import ITEM_PATH_RE, install_auth_middleware, load_public_key
 from kv.coordinator.backends import Backend, LocalBackend
 from kv.coordinator.catalog import Catalog, TableConflict
 from kv.coordinator.errors import ApiError
-from kv.coordinator.models import ReplicaHeartbeat, ShardView, TableDef
+from kv.coordinator.migration import Migrator, settle_seconds
+from kv.coordinator.models import ReplicaHeartbeat, RingUpdate, ShardView, TableDef
 from kv.coordinator.registry import ReplicaRegistry
 from kv.coordinator.replicated import ReplicatedBackend
+from kv.coordinator.ringstate import RUNNING, MigrationRunning, RingState
 from kv.hlc import physical_ms
 from kv.http import internal_client
 from kv.obs.logs import install_trace_middleware
-from kv.obs.metrics import CoordinatorMetrics, RegistryCollector, metrics_response
-from kv.ring import HashRing
+from kv.obs.metrics import (
+    CoordinatorMetrics,
+    RegistryCollector,
+    RingCollector,
+    metrics_response,
+)
 from kv.settings import ROLE_COORDINATOR, Settings
 
 log = logging.getLogger(__name__)
@@ -37,6 +43,7 @@ MS_PER_S = 1000
 COUNTED_OPS = {"GET": "get", "HEAD": "head", "PUT": "put", "DELETE": "delete"}
 OTHER_OP = "other"
 STATUS_OK = 200
+STATUS_ACCEPTED = 202
 STATUS_SERVER_ERROR_FLOOR = 500
 STATUS_CLASS_DIVISOR = 100
 
@@ -50,23 +57,34 @@ def create_coordinator_app(
     settings: Settings,
     registry: ReplicaRegistry | None = None,
     client: httpx.AsyncClient | None = None,
+    ring: RingState | None = None,
 ) -> FastAPI:
     """`client` reaches the replicas; when omitted, sharded mode opens and closes its own."""
     catalog = Catalog(settings.catalog_path)
     if registry is None:
-        registry = ReplicaRegistry(
-            HashRing(settings.vnodes), settings.dead_after_s, settings.max_lag
-        )
+        registry = ReplicaRegistry(settings.dead_after_s, settings.max_lag)
+    if ring is None:
+        ring = RingState(settings.ring_state_path, settings.ring_shards, settings.vnodes)
     metrics_registry = CollectorRegistry()
     metrics = CoordinatorMetrics(metrics_registry)
     own_client = None
+    migrator = None
     backend: Backend = LocalBackend()
     weak = False
     if settings.mode == "sharded":
         if client is None:
             client = own_client = internal_client(settings)
         backend = ReplicatedBackend(
-            registry, client, settings.w, settings.r, metrics.read_fallbacks
+            ring, registry, client, settings.w, settings.r, metrics.read_fallbacks
+        )
+        migrator = Migrator(
+            ring,
+            registry,
+            client,
+            settings.w,
+            settings.vnodes,
+            settle_s=settle_seconds(settings),
+            metrics=metrics,
         )
         weak = settings.r + settings.w <= settings.n
         if weak:
@@ -79,7 +97,13 @@ def create_coordinator_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        # A migration that was running when the coordinator stopped starts over; a failed one
+        # waits for an explicit PUT /ring.
+        if migrator is not None and ring.status.state == RUNNING:
+            migrator.start(resume=True)
         yield
+        if migrator is not None and migrator.task is not None:
+            migrator.task.cancel()
         if own_client is not None:
             await own_client.aclose()
 
@@ -89,9 +113,15 @@ def create_coordinator_app(
         install_auth_middleware(app, load_public_key(settings.jwt_public_key))
     install_trace_middleware(app, "kv.coordinator")
     app.state.registry = registry
+    app.state.ring = ring
+    app.state.metrics = metrics
+    app.state.migrator = migrator
+    # Moves keys after PUT /ring has switched the ring; nothing to move in local mode.
+    app.state.start_migration = migrator.start if migrator is not None else lambda: None
     app.state.backend = backend
     app.state.metrics_registry = metrics_registry
     metrics_registry.register(RegistryCollector(registry))
+    metrics_registry.register(RingCollector(ring))
 
     @app.middleware("http")
     async def count_requests(request: Request, call_next):
@@ -231,6 +261,31 @@ def create_coordinator_app(
     def delete_shard(id: str):  # noqa: A002 - name fixed by the contract path
         registry.remove(id)
 
+    @app.get("/ring")
+    def get_ring():
+        return ring.to_json()
+
+    @app.put("/ring", status_code=STATUS_ACCEPTED)
+    async def put_ring(update: RingUpdate):
+        shards = tuple(dict.fromkeys(update.shards))  # a repeated id is one ring member
+        if not shards:
+            raise ApiError(400, "empty_ring")
+        if ring.status.state == RUNNING or (migrator is not None and migrator.busy):
+            raise ApiError(409, "migration_running")
+        for shard_id in shards:
+            if not registry.ready(shard_id, settings.n):
+                raise ApiError(400, "shard_not_ready", shard=shard_id)
+        try:
+            ring.begin(shards)
+        except MigrationRunning:  # another PUT won the race since the check above
+            raise ApiError(409, "migration_running") from None
+        app.state.start_migration()
+        return ring.to_json()
+
+    @app.get("/version")
+    def version():
+        return {"version": settings.version, "built_at": settings.built_at}
+
     @app.get("/health")
     def health():
         return {
@@ -240,6 +295,9 @@ def create_coordinator_app(
             "n": settings.n,
             "w": settings.w,
             "r": settings.r,
+            "version": settings.version,
+            "ring": list(ring.shards),
+            "migration": ring.status.state,
         }
 
     @app.get("/metrics")

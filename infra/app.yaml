@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: kv application - coordinator and two 3-replica shards on EC2 across two AZs (ADR 0008, 0013)
+Description: kv application - coordinator and shard-1 on EC2, shard-2 as three auto scaling groups, 3 replicas per shard across two AZs (ADR 0008, 0013, 0019)
 
 Parameters:
   ImageTag:
@@ -25,6 +25,10 @@ Parameters:
     Type: String
     Description: Ed25519 JWT verification key, one base64 line (ADR-0018); public, not a secret
     AllowedPattern: '^[A-Za-z0-9+/]+={0,2}$'
+  RingShards:
+    Type: String
+    Default: shard-1
+    Description: Initial ring of a coordinator without ring state (ADR-0020); shard-2 has no instances after a deploy
 
 Conditions:
   HasCiCidr: !Not [!Equals [!Ref CiCidr, '']]
@@ -121,6 +125,7 @@ Resources:
             KV_W=2
             KV_R=2
             KV_JWT_PUBLIC_KEY=${JwtPublicKey}
+            KV_RING_SHARDS=${RingShards}
             KV_ADVERTISE_URL=http://$PRIVATE_IP:8080
             EOF
             # Re-run by set-quorum.sh after editing /etc/kv.env.
@@ -152,6 +157,11 @@ Resources:
         ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
         InstanceType: !Ref InstanceType
         MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled, InstanceMetadataTags: enabled }
+        # Used by the shard-2 ASGs, which set no security group themselves; shard-1 instances override it with their own NetworkInterfaces.
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            Groups: [!Ref ShardSg]
         UserData:
           Fn::Base64: !Sub |
             #!/bin/bash
@@ -264,76 +274,75 @@ Resources:
         - { Key: Owner, Value: !Ref Owner }
         - { Key: Environment, Value: dev }
 
-  Shard2R1:
-    Type: AWS::EC2::Instance
+  # Shard-2 capacity is set only by scripts/m5 (ADR-0019): no DesiredCapacity here, so a deploy never starts it.
+  # deploy-app.sh suspends ReplaceUnhealthy and AZRebalance: a replacement would be an empty instance tagged leader.
+  Shard2R1Asg:
+    Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
       LaunchTemplate:
         LaunchTemplateId: !Ref ReplicaLt
         Version: !GetAtt ReplicaLt.LatestVersionNumber
-      NetworkInterfaces:
-        - DeviceIndex: '0'
-          AssociatePublicIpAddress: true
-          GroupSet: [!Ref ShardSg]
-          SubnetId: !ImportValue kv-network-PublicSubnet1Id
+      MinSize: '0'
+      MaxSize: '1'
+      VPCZoneIdentifier: [!ImportValue kv-network-PublicSubnet1Id]
+      HealthCheckType: EC2
       Tags:
-        - { Key: Name, Value: kv-dev-shard-2-r1 }
-        - { Key: KvShardId, Value: shard-2 }
-        - { Key: KvReplicaId, Value: r1 }
-        - { Key: KvReplicaRole, Value: leader }
-        - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m4 }
-        - { Key: Owner, Value: !Ref Owner }
-        - { Key: Environment, Value: dev }
+        - { Key: Name, Value: kv-dev-shard-2-r1, PropagateAtLaunch: true }
+        - { Key: KvShardId, Value: shard-2, PropagateAtLaunch: true }
+        - { Key: KvReplicaId, Value: r1, PropagateAtLaunch: true }
+        - { Key: KvReplicaRole, Value: leader, PropagateAtLaunch: true }
+        - { Key: Project, Value: capstone-kv, PropagateAtLaunch: true }
+        - { Key: Milestone, Value: m5, PropagateAtLaunch: true }
+        - { Key: Owner, Value: !Ref Owner, PropagateAtLaunch: true }
+        - { Key: Environment, Value: dev, PropagateAtLaunch: true }
 
-  Shard2R2:
-    Type: AWS::EC2::Instance
+  Shard2R2Asg:
+    Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
       LaunchTemplate:
         LaunchTemplateId: !Ref ReplicaLt
         Version: !GetAtt ReplicaLt.LatestVersionNumber
-      NetworkInterfaces:
-        - DeviceIndex: '0'
-          AssociatePublicIpAddress: true
-          GroupSet: [!Ref ShardSg]
-          SubnetId: !ImportValue kv-network-PublicSubnet1Id
+      MinSize: '0'
+      MaxSize: '1'
+      VPCZoneIdentifier: [!ImportValue kv-network-PublicSubnet1Id]
+      HealthCheckType: EC2
       Tags:
-        - { Key: Name, Value: kv-dev-shard-2-r2 }
-        - { Key: KvShardId, Value: shard-2 }
-        - { Key: KvReplicaId, Value: r2 }
-        - { Key: KvReplicaRole, Value: follower }
-        - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m4 }
-        - { Key: Owner, Value: !Ref Owner }
-        - { Key: Environment, Value: dev }
+        - { Key: Name, Value: kv-dev-shard-2-r2, PropagateAtLaunch: true }
+        - { Key: KvShardId, Value: shard-2, PropagateAtLaunch: true }
+        - { Key: KvReplicaId, Value: r2, PropagateAtLaunch: true }
+        - { Key: KvReplicaRole, Value: follower, PropagateAtLaunch: true }
+        - { Key: Project, Value: capstone-kv, PropagateAtLaunch: true }
+        - { Key: Milestone, Value: m5, PropagateAtLaunch: true }
+        - { Key: Owner, Value: !Ref Owner, PropagateAtLaunch: true }
+        - { Key: Environment, Value: dev, PropagateAtLaunch: true }
 
-  Shard2R3:
-    Type: AWS::EC2::Instance
+  Shard2R3Asg:
+    Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
       LaunchTemplate:
         LaunchTemplateId: !Ref ReplicaLt
         Version: !GetAtt ReplicaLt.LatestVersionNumber
-      NetworkInterfaces:
-        - DeviceIndex: '0'
-          AssociatePublicIpAddress: true
-          GroupSet: [!Ref ShardSg]
-          SubnetId: !ImportValue kv-network-PublicSubnet2Id
+      MinSize: '0'
+      MaxSize: '1'
+      VPCZoneIdentifier: [!ImportValue kv-network-PublicSubnet2Id]
+      HealthCheckType: EC2
       Tags:
-        - { Key: Name, Value: kv-dev-shard-2-r3 }
-        - { Key: KvShardId, Value: shard-2 }
-        - { Key: KvReplicaId, Value: r3 }
-        - { Key: KvReplicaRole, Value: follower }
-        - { Key: Project, Value: capstone-kv }
-        - { Key: Milestone, Value: m4 }
-        - { Key: Owner, Value: !Ref Owner }
-        - { Key: Environment, Value: dev }
+        - { Key: Name, Value: kv-dev-shard-2-r3, PropagateAtLaunch: true }
+        - { Key: KvShardId, Value: shard-2, PropagateAtLaunch: true }
+        - { Key: KvReplicaId, Value: r3, PropagateAtLaunch: true }
+        - { Key: KvReplicaRole, Value: follower, PropagateAtLaunch: true }
+        - { Key: Project, Value: capstone-kv, PropagateAtLaunch: true }
+        - { Key: Milestone, Value: m5, PropagateAtLaunch: true }
+        - { Key: Owner, Value: !Ref Owner, PropagateAtLaunch: true }
+        - { Key: Environment, Value: dev, PropagateAtLaunch: true }
 
 Outputs:
   CoordinatorUrl:
     Value: !Sub 'http://${Coordinator.PublicIp}:8080'
   CoordinatorPublicIp:
     Value: !GetAtt Coordinator.PublicIp
-  ShardIds:
-    Value: shard-1,shard-2
+  Shard2AsgNames:
+    Value: !Join [',', [!Ref Shard2R1Asg, !Ref Shard2R2Asg, !Ref Shard2R3Asg]]
   CoordinatorPrivateIp:
     Value: !GetAtt Coordinator.PrivateIp
   CoordinatorSgId:

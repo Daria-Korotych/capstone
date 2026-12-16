@@ -1,28 +1,31 @@
-from fastapi.testclient import TestClient
-from prometheus_client.parser import text_string_to_metric_families
-from test_coordinator_replicated import (
+from cluster import (
     CREATED,
     ITEM_V1,
-    NOT_FOUND,
     PK,
-    UNAVAILABLE,
     Cluster,
     host_of,
     item_url,
     replica_id,
+    samples,
     started,
+    value,
+)
+from fastapi.testclient import TestClient
+from test_coordinator_replicated import (
+    NOT_FOUND,
+    UNAVAILABLE,
 )
 
 from kv.coordinator.app import create_coordinator_app
 from kv.coordinator.models import FollowerAck, ReplicaHeartbeat
 from kv.coordinator.registry import ReplicaRegistry
 from kv.obs.metrics import BUCKETS_S
-from kv.ring import HashRing
-from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, DEFAULT_VNODES, Settings
+from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, Settings
 from kv.shard.app import create_shard_app
 
 METRICS_PATH = "/metrics"
 SD_PATH = "/sd/targets"
+RING_FILE = "ring.json"
 TABLE_DEF = {"name": "users", "partition_key": "user_id"}
 ITEM_URL = "/tables/users/items/u1"
 COORDINATOR_METRICS = (
@@ -54,15 +57,6 @@ ODD_METHODS = ("PATCH", "OPTIONS", "PROPFIND")
 OTHER_OP = "other"
 
 
-def samples(body: str) -> list:
-    return [s for family in text_string_to_metric_families(body) for s in family.samples]
-
-
-def value(body: str, name: str, **labels) -> float:
-    (found,) = [s for s in samples(body) if s.name == name and labels.items() <= s.labels.items()]
-    return found.value
-
-
 class FakeClock:
     def __init__(self) -> None:
         self.now = 0.0
@@ -87,13 +81,17 @@ def heartbeat(shard: str, suffix: str, role: str, offset=LEADER_OFFSET, ts=LEADE
 
 def coordinator(tmp_path, registry=None, **overrides) -> TestClient:
     settings = Settings(
-        role="coordinator", mode="single", catalog_path=tmp_path / "c.json", **overrides
+        role="coordinator",
+        mode="single",
+        catalog_path=tmp_path / "c.json",
+        ring_state_path=tmp_path / RING_FILE,
+        **overrides,
     )
     return TestClient(create_coordinator_app(settings, registry=registry))
 
 
 def new_registry(clock) -> ReplicaRegistry:
-    return ReplicaRegistry(HashRing(DEFAULT_VNODES), DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, clock)
+    return ReplicaRegistry(DEFAULT_DEAD_AFTER_S, DEFAULT_MAX_LAG, clock)
 
 
 def test_metrics_exposed_on_both_roles(tmp_path):

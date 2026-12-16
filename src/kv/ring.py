@@ -6,6 +6,8 @@ from kv.settings import DEFAULT_VNODES
 # ADR-0006: single source of truth lives in settings.
 VNODES_DEFAULT = DEFAULT_VNODES
 HASH_BYTES = 8
+# ADR-0007: ring key is table + separator + pk; the sort key is not hashed.
+RING_KEY_SEPARATOR = "\x1f"
 
 
 class EmptyRingError(Exception):

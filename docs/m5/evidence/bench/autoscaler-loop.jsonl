@@ -1,0 +1,4 @@
+{"ts": "2026-12-15T19:58:36+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: RemoteProtocolError: Server disconnected without sending a response.", "result": "error"}
+{"ts": "2026-12-15T20:07:16+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T20:12:06+00:00", "action": null, "p99_ms": null, "shards": null, "reason": "observe: ConnectTimeout: timed out", "result": "error"}
+{"ts": "2026-12-15T20:26:29+00:00", "action": "scale_up", "p99_ms": 201.70588235294193, "shards": 1, "reason": "p99 > 150.0 ms for 120s; ConnectTimeout: timed out", "result": "failed"}
