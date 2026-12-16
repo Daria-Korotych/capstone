@@ -131,6 +131,7 @@ def test_health(client):
         "r": DEFAULT_R,
         "version": DEFAULT_VERSION,
         "ring": [],
+        "migration": "idle",
     }
 
 

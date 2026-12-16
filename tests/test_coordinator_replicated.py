@@ -348,6 +348,7 @@ async def test_health_reports_quorum(cluster):
         "r": 2,
         "version": DEFAULT_VERSION,
         "ring": list(SHARD_IDS),
+        "migration": "idle",
     }
 
 

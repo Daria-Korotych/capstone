@@ -18,12 +18,13 @@ from cluster import (
 )
 
 from kv.settings import DEFAULT_DEAD_AFTER_S, DEFAULT_VERSION
+from kv.shard.log import Entry
 
 RING_PATH = "/ring"
 OLD_SHARD, NEW_SHARD = SHARD_IDS
 ONE_SHARD = (OLD_SHARD,)
 TWO_SHARDS = [OLD_SHARD, NEW_SHARD]
-NO_CONTENT, ACCEPTED, BAD_REQUEST, NOT_FOUND, CONFLICT = 204, 202, 400, 404, 409
+NO_CONTENT, ACCEPTED, BAD_REQUEST, NOT_FOUND, CONFLICT, UNAVAILABLE = 204, 202, 400, 404, 409, 503
 ROUTED_KEYS = 100
 SEEDED_KEYS = 20
 DEAD_SUFFIX = "r3"
@@ -31,6 +32,8 @@ REPEATED_SHARDS = [OLD_SHARD, OLD_SHARD]
 PAST_DEAD_S = DEFAULT_DEAD_AFTER_S + 1
 MISSING_PK_PREFIX = "never-written-"
 IDLE, RUNNING = 0, 1
+STALE_HLC, STALE_TS, STALE_ITEM = 1, 1.0, {"name": "stale"}
+WITHOUT_READ_QUORUM = ("r2", "r3")
 
 
 @pytest.fixture
@@ -82,6 +85,14 @@ async def make_not_ready(cluster: Cluster, shard: str) -> None:
 
 def leader_store(cluster: Cluster, shard: str):
     return cluster.store(replica_id(shard, LEADER_SUFFIX))
+
+
+def hold_stale_copy(cluster: Cluster, key: str) -> None:
+    """What a restarted replica reloads from its log: a key purged from memory long ago."""
+    for suffix in REPLICA_SUFFIXES:
+        rid = replica_id(NEW_SHARD, suffix)
+        stale = Entry(1, "put", TABLE, key, None, STALE_ITEM, STALE_TS, STALE_HLC, rid)
+        assert cluster.store(rid).apply(stale)
 
 
 async def test_new_shard_heartbeat_does_not_join_ring(cluster_one_shard):
@@ -154,14 +165,44 @@ async def test_missing_key_is_404_on_both_owners(cluster_one_shard):
     key = unwritten_moved_pk(cluster_one_shard)
     previous_reads = reads_served(cluster_one_shard, OLD_SHARD)
     assert (await cluster_one_shard.get(item_url(key))).status_code == NOT_FOUND
-    assert reads_served(cluster_one_shard, OLD_SHARD) > previous_reads  # the fallback ran
+    assert reads_served(cluster_one_shard, OLD_SHARD) > previous_reads  # it was asked too
 
 
-async def test_tombstone_on_new_owner_blocks_fallback(cluster_one_shard):
+async def test_tombstone_on_new_owner_wins(cluster_one_shard):
     key = moved(cluster_one_shard, await seed(cluster_one_shard))
     assert (await cluster_one_shard.delete(item_url(key))).status_code == NO_CONTENT
     assert (await cluster_one_shard.get(item_url(key))).status_code == NOT_FOUND
     assert (await cluster_one_shard.head(item_url(key))).status_code == NOT_FOUND
+
+
+async def test_stale_copy_on_new_owner_loses_to_previous_owner(cluster_one_shard):
+    key = moved(cluster_one_shard, await seed(cluster_one_shard))
+    hold_stale_copy(cluster_one_shard, key)
+    assert (await cluster_one_shard.get(item_url(key))).json() == {"user_id": key, **ITEM_V1}
+
+
+async def test_stale_copy_on_new_owner_does_not_resurrect_deleted_key(cluster_one_shard):
+    pks = [pk(i) for i in range(SEEDED_KEYS)]
+    for key in pks:
+        assert (await cluster_one_shard.put(item_url(key), json=ITEM_V1)).status_code == CREATED
+        assert (await cluster_one_shard.delete(item_url(key))).status_code == NO_CONTENT
+    grown = await cluster_one_shard.put(RING_PATH, json={"shards": TWO_SHARDS})
+    assert grown.status_code == ACCEPTED
+    key = moved(cluster_one_shard, pks)
+    hold_stale_copy(cluster_one_shard, key)
+    assert (await cluster_one_shard.get(item_url(key))).status_code == NOT_FOUND
+    assert (await cluster_one_shard.head(item_url(key))).status_code == NOT_FOUND
+
+
+@pytest.mark.parametrize("shard", SHARD_IDS)
+async def test_read_needs_quorum_of_both_owners(cluster_one_shard, shard):
+    key = moved(cluster_one_shard, await seed(cluster_one_shard))
+    assert (await cluster_one_shard.put(item_url(key), json=ITEM_V2)).status_code == CREATED
+    for suffix in WITHOUT_READ_QUORUM:
+        cluster_one_shard.stop(replica_id(shard, suffix))
+    r = await cluster_one_shard.get(item_url(key))
+    assert r.status_code == UNAVAILABLE
+    assert r.json() == {"error": "read_quorum_not_reached", "shard": shard}
 
 
 async def test_write_during_migration_goes_to_new_owner(cluster_one_shard):
@@ -192,3 +233,11 @@ async def test_health_reports_version_and_ring(cluster_one_shard):
     health = (await cluster_one_shard.get("/health")).json()
     assert health["version"] == DEFAULT_VERSION
     assert health["ring"] == list(ONE_SHARD)
+    assert health["migration"] == "idle"
+
+
+async def test_health_reports_running_then_failed_migration(cluster_one_shard):
+    await cluster_one_shard.put(RING_PATH, json={"shards": TWO_SHARDS})
+    assert (await cluster_one_shard.get("/health")).json()["migration"] == "running"
+    cluster_one_shard.coordinator.state.ring.fail("test")
+    assert (await cluster_one_shard.get("/health")).json()["migration"] == "failed"

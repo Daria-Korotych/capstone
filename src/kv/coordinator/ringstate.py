@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -7,6 +8,8 @@ from threading import Lock
 from typing import Literal
 
 from kv.ring import HashRing
+
+log = logging.getLogger(__name__)
 
 MigrationState = Literal["idle", "running", "failed"]
 RUNNING: MigrationState = "running"
@@ -46,8 +49,8 @@ def _ring_of(shards: tuple[str, ...], vnodes: int) -> HashRing:
 class RingState:
     """Explicit ring membership (ADR-0020): `shards` routes, `previous` lives while data moves.
 
-    Every state change except `count` is persisted before it takes effect in memory, so a
-    restart sees an unfinished migration and a failed write changes nothing.
+    `begin` and `finish` are persisted before they take effect in memory, so a restart sees an
+    unfinished migration and a failed write changes nothing. `fail` always takes effect in memory.
     """
 
     def __init__(self, path: Path, initial: tuple[str, ...], vnodes: int) -> None:
@@ -93,8 +96,10 @@ class RingState:
         with self._lock:
             if self._status.state == RUNNING:
                 raise MigrationRunning
-            # After a failed migration the old `previous` still holds uncopied keys.
-            previous = self._shards if self._previous is None else self._previous
+            # A retry of the failed set still has to drain the old `previous`. Any other set must
+            # drain the failed set instead: it has acknowledged writes since it took over.
+            retry = self._previous is not None and set(new) == set(self._shards)
+            previous = self._previous if retry else self._shards
             status = MigrationStatus(state=RUNNING, started_at=_now())
             self._save(new, previous, status)
             self._previous, self._previous_ring = previous, _ring_of(previous, self._vnodes)
@@ -117,8 +122,11 @@ class RingState:
     def fail(self, error: str) -> None:
         with self._lock:
             status = self._ended(state="failed", error=error)
-            self._save(self._shards, self._previous, status)
             self._status = status
+            try:
+                self._save(self._shards, self._previous, status)
+            except OSError as exc:  # the file still says running: a restart resumes the migration
+                log.warning("failed migration state not saved: %r", exc)
 
     def to_json(self) -> dict:
         with self._lock:

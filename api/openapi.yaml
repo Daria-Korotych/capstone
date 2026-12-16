@@ -409,7 +409,7 @@ paths:
         - bearerAuth: []
       summary: Replace the ring and start moving keys to their new owners (scope admin)
       description: >-
-        Heartbeats never change the ring; only this call does. Every listed shard must have an alive leader and N alive replicas. While keys move, a read that finds nothing on the new owner falls back to the previous owner.
+        Heartbeats never change the ring; only this call does. Every listed shard must have an alive leader and N alive replicas. Until the migration is idle, a key whose owner changed is read from both its previous and its new owner and the newest version wins; both need a read quorum.
       requestBody:
         required: true
         content:
@@ -742,7 +742,7 @@ components:
             $ref: '#/components/schemas/ReplicaView'
     Health:
       type: object
-      required: [status, mode, shards, n, w, r, version, ring]
+      required: [status, mode, shards, n, w, r, version, ring, migration]
       properties:
         status:
           type: string
@@ -774,6 +774,10 @@ components:
           items:
             type: string
           description: Shards in the routing ring.
+        migration:
+          type: string
+          enum: [idle, running, failed]
+          description: State of the last ring migration. While it is not idle, shards outside the ring may still hold keys.
     Version:
       type: object
       required: [version, built_at]

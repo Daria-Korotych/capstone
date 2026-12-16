@@ -124,6 +124,23 @@ def test_retry_after_failure_keeps_unmigrated_previous(tmp_path):
     assert ring.previous == TWO and ring.shards == ONE
 
 
+@pytest.mark.parametrize(("start", "failed"), [(ONE, TWO), (TWO, ONE)])
+def test_changed_set_after_failure_drains_the_failed_set(tmp_path, start, failed):
+    ring = ring_at(tmp_path, start)
+    ring.begin(failed)
+    ring.fail(ERROR)
+    ring.begin(start)  # writes have gone to `failed` since it took over
+    assert ring.previous == failed and ring.shards == start
+
+
+def test_reordered_set_after_failure_is_a_retry(tmp_path):
+    ring = ring_at(tmp_path)
+    ring.begin(TWO)
+    ring.fail(ERROR)
+    ring.begin(TWO[::-1])
+    assert ring.previous == ONE
+
+
 def test_previous_owner_none_when_idle(tmp_path):
     assert ring_at(tmp_path).previous_owner(KEY) is None
 
@@ -145,7 +162,7 @@ def test_to_json_shape(tmp_path):
     assert json.loads((tmp_path / RING_FILE).read_text()) == body
 
 
-@pytest.mark.parametrize("transition", ["begin", "finish", "fail"])
+@pytest.mark.parametrize("transition", ["begin", "finish"])
 def test_failed_save_leaves_memory_unchanged(tmp_path, monkeypatch, transition):
     ring = ring_at(tmp_path)
     if transition != "begin":
@@ -155,12 +172,21 @@ def test_failed_save_leaves_memory_unchanged(tmp_path, monkeypatch, transition):
     actions = {
         "begin": lambda: ring.begin(TWO),
         "finish": ring.finish,
-        "fail": lambda: ring.fail(ERROR),
     }
     with pytest.raises(DiskFull):
         actions[transition]()
     after = (ring.shards, ring.previous, ring.status, ring.owner(KEY), ring.previous_owner(KEY))
     assert after == before
+
+
+def test_fail_takes_effect_in_memory_when_the_disk_write_fails(tmp_path, monkeypatch):
+    ring = ring_at(tmp_path)
+    ring.begin(TWO)
+    monkeypatch.setattr(RingState, "_save", failing_save)
+    ring.fail(ERROR)
+    assert ring.status.state == "failed" and ring.status.error == ERROR
+    assert ring.previous == ONE
+    assert ring_at(tmp_path).status.state == "running"  # a restart resumes the migration
 
 
 def test_finish_when_idle_raises(tmp_path):

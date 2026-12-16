@@ -9,6 +9,7 @@ from cluster import (
     OK,
     REPLICA_SUFFIXES,
     SHARD_IDS,
+    TABLE,
     Cluster,
     FakeClock,
     eventually,
@@ -22,7 +23,9 @@ from cluster import (
 
 from kv.coordinator import migration
 from kv.coordinator.migration import LEADER_WAIT_S, settle_seconds
-from kv.settings import Settings
+from kv.coordinator.ringstate import RingState
+from kv.ring import RING_KEY_SEPARATOR, HashRing
+from kv.settings import DEFAULT_VNODES, Settings
 
 RING_PATH = "/ring"
 OLD_SHARD, NEW_SHARD = SHARD_IDS
@@ -39,6 +42,21 @@ REPLICATE_BOUND_S, SHORT_CONNECT_S, SHORT_READ_S = 5.0, 0.5, 1.0
 SHORT_REPLICATE_S, LONG_CONNECT_S, LONG_READ_S = 0.2, 0.5, 2.0
 OLD_LEADER = replica_id(OLD_SHARD, LEADER_SUFFIX)
 NEW_LEADER = replica_id(NEW_SHARD, LEADER_SUFFIX)
+
+
+DISK_ERROR = "disk full"
+
+
+def on_second_shard(keys: list[str]) -> list[str]:
+    """Keys that shard-2 owns in the two-shard ring."""
+    ring = HashRing(DEFAULT_VNODES)
+    for shard in SHARD_IDS:
+        ring.add(shard)
+    return [k for k in keys if ring.node_for(f"{TABLE}{RING_KEY_SEPARATOR}{k}") == NEW_SHARD]
+
+
+UPDATED, DELETED, ADDED, *_ = on_second_shard(KEYS)
+PRELOADED = [k for k in KEYS if k != ADDED]
 
 
 async def load(cluster: Cluster, keys: list[str]) -> None:
@@ -155,6 +173,113 @@ async def test_leader_down_marks_failed_and_reads_still_work(cluster_one_shard, 
     await wait_migration(c)
     assert c.ring_status()["state"] == IDLE
     assert c.store_keys(NEW_LEADER) == set(moved_keys(c))
+
+
+async def fail_migration(cluster: Cluster, shards: list[str]) -> None:
+    """PUT /ring that ends `failed` because shard-2's leader is down; the leader stays down."""
+    gate = hold_migration(cluster)
+    await set_ring(cluster, shards)
+    cluster.stop(NEW_LEADER)
+    gate.set()
+    await wait_migration(cluster)
+    assert cluster.ring_status()["state"] == FAILED
+
+
+async def change_items(cluster: Cluster) -> None:
+    assert (await cluster.put(item_url(UPDATED), json=ITEM_V2)).is_success
+    assert (await cluster.put(item_url(ADDED), json=ITEM_V2)).is_success
+    assert (await cluster.delete(item_url(DELETED))).status_code == NO_CONTENT
+
+
+async def assert_changes_kept(cluster: Cluster) -> None:
+    for key in (UPDATED, ADDED):
+        response = await cluster.get(item_url(key))
+        assert response.status_code == OK, key
+        assert response.json()["name"] == ITEM_V2["name"], key
+    assert (await cluster.get(item_url(DELETED))).status_code == NOT_FOUND
+    assert await all_readable(cluster, [k for k in KEYS if k != DELETED])
+
+
+async def test_scale_down_after_failed_scale_up_keeps_writes(cluster_one_shard, monkeypatch):
+    monkeypatch.setattr(migration, "RETRY_PAUSE_S", NO_RETRY_PAUSE_S)
+    c = cluster_one_shard
+    await load(c, PRELOADED)
+    await fail_migration(c, TWO_SHARDS)
+    c.down.discard(host_of(NEW_LEADER))
+    await change_items(c)  # acknowledged by shard-2 only
+    gate = hold_migration(c)
+    await set_ring(c, ONE_SHARD)
+    await assert_changes_kept(c)
+    gate.set()
+    await wait_migration(c)
+    assert c.ring_status()["state"] == IDLE
+    for suffix in REPLICA_SUFFIXES:  # the controller now terminates shard-2
+        c.stop(replica_id(NEW_SHARD, suffix))
+    await assert_changes_kept(c)
+
+
+async def test_scale_up_after_failed_scale_down_keeps_writes(cluster, monkeypatch):
+    monkeypatch.setattr(migration, "RETRY_PAUSE_S", NO_RETRY_PAUSE_S)
+    await load(cluster, PRELOADED)
+    await fail_migration(cluster, ONE_SHARD)
+    cluster.down.discard(host_of(NEW_LEADER))
+    await change_items(cluster)  # acknowledged by shard-1 only
+    gate = hold_migration(cluster)
+    await set_ring(cluster, TWO_SHARDS)
+    await assert_changes_kept(cluster)
+    gate.set()
+    await wait_migration(cluster)
+    assert cluster.ring_status()["state"] == IDLE
+    await assert_changes_kept(cluster)
+
+
+async def test_scale_down_after_failed_scale_up_fails_without_source_leader(
+    cluster_one_shard, monkeypatch
+):
+    monkeypatch.setattr(migration, "RETRY_PAUSE_S", NO_RETRY_PAUSE_S)
+    c = cluster_one_shard
+    await load(c, PRELOADED)
+    await fail_migration(c, TWO_SHARDS)
+    await set_ring(c, ONE_SHARD)
+    await wait_migration(c)
+    assert c.ring_status()["state"] == FAILED  # idle would let the controller terminate shard-2
+
+
+async def test_migration_finishing_between_the_two_reads_is_not_a_404(
+    cluster_one_shard, monkeypatch
+):
+    c = cluster_one_shard
+    await load(c, KEYS)
+    gate = hold_migration(c)
+    await set_ring(c, TWO_SHARDS)
+    backend = c.coordinator.state.backend
+    read = backend._read
+
+    async def migration_ends_after_first_read(*args):
+        answer = await read(*args)
+        gate.set()
+        await wait_migration(c)
+        return answer
+
+    monkeypatch.setattr(backend, "_read", migration_ends_after_first_read)
+    assert (await c.get(item_url(UPDATED))).status_code == OK
+    assert c.ring_status()["state"] == IDLE
+
+
+async def test_disk_error_at_the_end_marks_failed(cluster_one_shard, monkeypatch):
+    c = cluster_one_shard
+    gate = hold_migration(c)
+    await set_ring(c, TWO_SHARDS)
+
+    def disk_full(*_args):
+        raise OSError(DISK_ERROR)
+
+    monkeypatch.setattr(RingState, "_save", disk_full)
+    gate.set()
+    await wait_migration(c)
+    status = c.ring_status()
+    assert status["state"] == FAILED
+    assert DISK_ERROR in status["error"]
 
 
 async def test_restart_mid_migration_resumes(cluster_one_shard):

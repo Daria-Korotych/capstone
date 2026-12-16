@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterable
 from urllib.parse import quote
 
 import httpx
@@ -34,7 +34,10 @@ class Missing:
 class ReplicatedBackend:
     """Writes go to the shard leader with W; reads ask R replicas and repair stale ones.
 
-    While a migration runs, a key nobody holds on its new owner is read from its previous owner.
+    While `previous` is set, a key whose owner changed is read from its previous owner, then from
+    its new owner, and the LWW winner answers: either one may hold an older copy or tombstone.
+    Both need R answers. Previous goes first: if the migration ends in between, the new owner
+    already has the key.
     """
 
     def __init__(
@@ -64,18 +67,21 @@ class ReplicatedBackend:
 
     async def get(self, table: str, pk: str, sk: str | None) -> tuple[dict, int | None] | None:
         key = self._key(table, pk)
-        shard = self._owner(key)
-        winner = await self._read(shard, table, pk, sk)
-        if winner is None:  # a tombstone on the new owner wins over the previous owner's value
-            previous = self._previous_owner(key)
-            if previous is not None and previous != shard:
-                winner = await self._read(previous, table, pk, sk)
+        # Both owners are fixed before the first await: a migration may end during the reads.
+        shard, previous = self._owner(key), self._previous_owner(key)
+        owners = [shard] if previous in (None, shard) else [previous, shard]
+        winner = self._newest([await self._read(owner, table, pk, sk) for owner in owners])
         if winner is None or winner["op"] == "delete":
             return None
         return winner["item"], Entry.from_json(winner).hlc
 
     async def exists(self, table: str, pk: str, sk: str | None) -> bool:
         return await self.get(table, pk, sk) is not None
+
+    @staticmethod
+    def _newest(entries: Iterable[dict | None]) -> dict | None:
+        held = (e for e in entries if e is not None)
+        return max(held, key=lambda e: lww_key(Entry.from_json(e)), default=None)
 
     @staticmethod
     def _version(response: httpx.Response) -> int | None:
@@ -164,11 +170,7 @@ class ReplicatedBackend:
                 self._read_fallbacks.labels(shard).inc(len(batch))
         if len(answered) < self._r:
             raise no_quorum(", ".join(failures))
-        winner = max(
-            (e for _, e in answered if e is not None),
-            key=lambda e: lww_key(Entry.from_json(e)),
-            default=None,
-        )
+        winner = self._newest(e for _, e in answered)
         if winner is not None:
             winning_key = lww_key(Entry.from_json(winner))
             for rep, entry in answered:

@@ -210,6 +210,25 @@ def test_scale_down_deletes_shard_after_instances_gone(kv, events, clock):
     assert events.count(("in_service", ASGS[0])) > 1
 
 
+def test_scale_down_works_from_a_failed_scale_up(kv, events, clock):
+    mock, client = kv
+    route(
+        mock,
+        events,
+        "GET",
+        "/ring",
+        httpx.Response(200, json=ring([SHARD_1, SHARD_2], "failed", "leader down")),
+        httpx.Response(200, json=ring([SHARD_1], "running")),
+        httpx.Response(200, json=ring([SHARD_1])),
+    )
+    route(mock, events, "PUT", "/ring", httpx.Response(ACCEPTED, json=ring([SHARD_1], "running")))
+    route(mock, events, "DELETE", f"/shards/{SHARD_2}", httpx.Response(NO_CONTENT))
+
+    actions(client, FakeAsg(events), clock).scale_down()
+
+    assert terminated(events)
+
+
 def test_put_ring_retries_conflict_until_accepted(kv, events, clock):
     mock, client = kv
     route(mock, events, "GET", "/ring", httpx.Response(200, json=ring([SHARD_1])))

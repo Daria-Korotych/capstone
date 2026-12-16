@@ -92,28 +92,28 @@ class Migrator:
 
     async def run(self, resume: bool = False) -> None:
         """`resume`: the coordinator just restarted, so the registry fills from heartbeats."""
-        if resume and not await self._await_leaders():
-            return
-        await self.settle()
         try:
+            if resume:
+                await self._await_leaders()
+            await self.settle()
             for source in self.ring.previous or ():
                 await self._drain(source)
+            self.ring.finish()
         except Exception as exc:  # anything left unhandled would leave the ring running forever
             log.warning("migration failed: %r", exc)
             self.ring.fail(str(exc) or repr(exc))
             return
-        self.ring.finish()
         await self.purge()
 
-    async def _await_leaders(self) -> bool:
+    async def _await_leaders(self) -> None:
         shards = set(self.ring.shards) | set(self.ring.previous or ())
         deadline = self.clock() + LEADER_WAIT_S
         while missing := sorted(s for s in shards if self.registry.leader(s) is None):
             if self.clock() >= deadline:
-                self.ring.fail(f"no alive leader for {', '.join(missing)} after {LEADER_WAIT_S}s")
-                return False
+                raise MigrationError(
+                    f"no alive leader for {', '.join(missing)} after {LEADER_WAIT_S}s"
+                )
             await self.sleep(LEADER_POLL_S)
-        return True
 
     async def _drain(self, source: str) -> None:
         cursor = None

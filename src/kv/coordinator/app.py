@@ -297,6 +297,7 @@ def create_coordinator_app(
             "r": settings.r,
             "version": settings.version,
             "ring": list(ring.shards),
+            "migration": ring.status.state,
         }
 
     @app.get("/metrics")
