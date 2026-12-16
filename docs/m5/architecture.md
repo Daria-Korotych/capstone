@@ -1,6 +1,10 @@
 # M5 architecture
 
-M4 cluster with an elastic shard-2: shard-1 is 3 plain EC2, shard-2 is 3 Auto Scaling groups (min 0, max 1) that only the autoscaler on the operator's laptop scales. Ring membership is explicit (`PUT /ring`), keys move in the background on every ring change, and an ops agent proposes actions that only a person executes. Decisions: [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md) metric and thresholds, [ADR-0020](../adr/0020-rebalancing-algorithm.md) rebalancing, [ADR-0021](../adr/0021-ops-agent-autonomy.md) agent autonomy. Replication, HLC and observability are unchanged from [M4](../m4/architecture.md). Control questions: [runbook](runbook.md#control-questions-spec-10).
+- **What changed:** M4 cluster with an elastic shard-2. Shard-1 is 3 plain EC2; shard-2 is 3 Auto Scaling groups (min 0, max 1) that only the autoscaler on the operator's laptop scales.
+- **Ring:** membership is explicit (`PUT /ring`); keys move in the background on every ring change.
+- **Agent:** proposes actions; only a person executes them.
+- **Decisions:** [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md) metric and thresholds, [ADR-0020](../adr/0020-rebalancing-algorithm.md) rebalancing, [ADR-0021](../adr/0021-ops-agent-autonomy.md) agent autonomy.
+- **Unchanged from [M4](../m4/architecture.md):** replication, HLC, observability. Control questions: [runbook](runbook.md#control-questions-spec-10).
 
 ```mermaid
 flowchart TB

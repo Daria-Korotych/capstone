@@ -6,7 +6,7 @@ M5 was built task by task by AI implementers, each task reviewed by a separate A
 
 - Every data-safety mistake below was caught before the sandbox: 8 by independent review, 2 flagged by the implementer, each settled by a controller ruling. The anti-goal "no key loss" decided every ruling where it conflicted with the plan's literal wording.
 - Review could not catch what only a real network shows: 2 controller bugs surfaced in the sandbox, and both fixes first blamed the wrong cause.
-- The biggest design risk was in the spec and came true: the second shard barely lowers p99 because one coordinator is the bottleneck ([benchmark](benchmark.md)).
+- The biggest design risk was in the spec and came true: the second shard barely lowers p99, consistent with one coordinator being the bottleneck ([benchmark](benchmark.md)).
 
 ## What the AI got wrong
 

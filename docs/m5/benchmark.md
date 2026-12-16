@@ -1,12 +1,15 @@
 # M5 benchmark: YCSB with autoscaling
 
-Runs 2026-12-15 (UTC), workload m2-a, `scripts/m5/scaling-bench.sh` with `autoscaler --loop` in a second terminal. Image `c6d8bc7`; the controller runs from the laptop with fix `d5aaea1` from the gradual run on and `280d5c2` from the sustained run on, t3.micro coordinator and replicas, t3.small YCSB client, 200 vnodes, 100 000 YCSB records. Every profile starts from 1 shard. Latency in ms, throughput in ops/s.
+- **What:** 3 load profiles on workload m2-a with `scripts/m5/scaling-bench.sh`, `autoscaler --loop` in a second terminal, runs 2026-12-15 (UTC). Every profile starts from 1 shard.
+- **Build:** image `c6d8bc7`. The controller runs from the laptop, with fix `d5aaea1` from the gradual run on and `280d5c2` from the sustained run on.
+- **Hosts:** t3.micro coordinator and replicas, t3.small YCSB client, 200 vnodes, 100 000 YCSB records.
+- **Units:** latency in ms, throughput in ops/s.
 
 ## Verdict
 
 - **Autoscaling works end to end:** 3 of 3 profiles scaled 1 → 2 on p99, moved ~half the keys under load, and **0 YCSB errors** in every run, migrations included.
-- **The second shard did not fix p99.** At 32 threads p99 went from ~490 / ~600 ms (get / put, 1 shard) to ~435 / ~490 ms (2 shards): −10 to −20 %, throughput +1 to +3 %, still ~3× the 150 ms SLO. The bottleneck is not the shards: it is the single coordinator (spec R8 risk, now confirmed). This is the main conclusion.
-- **Migration doubles p99 for ~2 min:** ~950 ms get and put while ~52 000 of 105 001 keys (panel 6) are copied through the same coordinator.
+- **The second shard did not fix p99.** At 32 threads p99 went from ~490 / ~600 ms (get / put, 1 shard) to ~435 / ~490 ms (2 shards): −10 to −22 %, throughput +1 to +4 %, still ~3× the 150 ms SLO. The data are consistent with the single coordinator being the bottleneck, not the shards (spec R8 risk). This is the main conclusion.
+- **Migration doubles p99 for ~2 min:** ~950 ms get and put while ~52 600 of 105 001 keys change owner and pass through the same coordinator ([migrations.md](evidence/bench/migrations.md)).
 - **Scale-up costs ~4 min** (2 min window + 115 s boot) before shard-2 serves anything, plus ~2 min of migration.
 
 | Profile | Evidence | Controller log |
@@ -27,39 +30,42 @@ All 3 profiles in one view, times Europe/Warsaw (UTC+1):
 - Panel 7: p99 per op, ring shards (red) and `migration active` (purple). Each profile: p99 ~500 ms on 1 shard, a ~1 s hump during migration, ~430–490 ms on 2 shards.
 - Throughput: [panel-3](evidence/grafana/panel-3-throughput.png). Keys per replica: [panel-6](evidence/grafana/panel-6-keys-per-replica.png). Migration rate: [panel-8](evidence/grafana/panel-8-migration-rate.png). Whole dashboard: [dashboard-full](evidence/grafana/dashboard-full.png).
 
-## Timeline per profile (UTC, from `series/` and the controller logs)
+## Timeline per profile (UTC, from `series/`, the controller logs and [migrations.md](evidence/bench/migrations.md))
 
 | | Gradual | Spike | Sustained |
 |---|---|---|---|
-| Load on | 20:50:15 | 21:36:30 | 22:31:00 |
-| p99 > 150 ms from | ~21:00:15, start of the 16-thread step | 21:36:45 (first sample) | 22:31:15 (first sample) |
-| Ring 1 → 2 (`PUT /ring`) | 21:04:00, during the 32-thread step | 21:41:45 | 22:35:15 |
-| Load → ring 2 | — | 5 min 15 s | 4 min 15 s |
+| Load on ¹ | 20:50:15 | 21:36:30 | 22:31:00 |
+| p99 > 150 ms from | ~21:00:00, start of the 16-thread step | 21:36:30 (first sample) | 22:31:00 (first sample) |
+| Ring 1 → 2 (migration `started_at`) | 21:03:48, during the 32-thread step | 21:41:30 | 22:35:09 |
+| Load → ring 2 | — | 5 min 0 s | 4 min 9 s |
 | `scale_up` finished (migration idle) | 21:06:13 | 21:43:41 | 22:37:23 |
-| Migration under load | ~2 min 9 s | ~2 min 10 s | ~2 min 7 s |
-| Load off | 21:06:45 | 21:47:30 | 22:51:45 |
-| Ring 2 → 1 | 21:27:45 (auto) | 22:23:00 (**manual** `--do`) | 23:02:45 (auto, 11 min after load off) |
+| Migration under load (`started_at` → `finished_at`) | 2 min 9 s | 2 min 10 s | 2 min 7 s |
+| Keys copied / skipped | 51 073 / 1 524 | 51 158 / 1 439 | 51 103 / 1 494 |
+| Load off ¹ | 21:06:30 | 21:47:15 | 22:51:30 |
+| Ring 2 → 1 | 21:27:45 (auto) | 22:22:47 (**manual** `--do`) | 23:02:45 (auto, 11 min 15 s after load off) |
 | YCSB errors | 0 | 0 | 0 |
 
+¹ Load on / off = first / last non-zero sample of `sum(rate(kv_requests_total[1m]))` (15 s step). With a 1 min rate window and a 15 s step, the first request is ≤ 15 s before "load on" and the last request is ~45–60 s before "load off". Ring 2 → 1 times are the first `ring-shards.csv` sample at 1, except the manual one (`started_at`).
+
 - Expected floor for load → ring 2: 2 min window + 115 s boot ≈ 4 min. Sustained matches it. Spike is ~1 min later: the controller was restarted at ~21:37 UTC (session credential refresh), which restarts its 2 min window.
-- Gradual scale-down took 21 min instead of ~11: one observation error at 21:16:45 reset the 10 min window (before fix `280d5c2`).
+- Gradual scale-down took ~21 min after load off instead of ~11: one observation error at 21:16:45 reset the 10 min window (before fix `280d5c2`).
 - Spike scale-down never came by itself: observation `ConnectTimeout`s every 2–9 min (7 in [autoscaler-loop-3.jsonl](evidence/bench/autoscaler-loop-3.jsonl)) kept resetting the 10 min window. It was done by hand with `--do scale_down`. Fix `280d5c2` (retry observation 3× within a tick) went in before the sustained run, whose scale-down then came on time.
-- Each migration under load: LWW skipped ~1 400–1 500 keys that already had a newer version on the new owner (writes routed there after `PUT /ring`); panel 8 shows these as the small yellow humps. That is the anti-goal guard working, not an error.
-- Migration time is load-bound: idle, 5 001 keys moved in 5 s ([rebalance/sizes.md](evidence/rebalance/sizes.md)); under 32 threads ~52 000 keys took ~2 min.
+- Each migration under load: LWW skipped 1 439–1 524 keys that already had a newer version on the new owner (writes routed there after `PUT /ring`) ([migrations.md](evidence/bench/migrations.md)); panel 8 shows these as the small yellow humps. That is the anti-goal guard working, not an error.
+- Migration time is load-bound: idle, 2 494 of 5 001 keys moved in 5 s ([rebalance/sizes.md](evidence/rebalance/sizes.md)); without load, the manual scale-down after the spike moved 52 597 keys in 53 s; under 32 threads ~52 600 keys took ~2 min 10 s.
 
 ## p99 and throughput at 32 threads, by phase
 
-Ranges over the 15 s samples of `series/p99.csv` (coordinator-side p99, `rate[1m]`) and `series/throughput.csv`; median in brackets.
+Ranges (min–max) over the 15 s samples of `series/p99.csv` (coordinator-side p99, `rate[1m]`) and `series/throughput.csv` inside each UTC window; median in brackets. Windows skip the first ~45 s of load and the first minute after a migration, so `rate[1m]` does not mix phases.
 
-| Phase | Profile | get p99 | put p99 | Throughput |
-|---|---|---|---|---|
-| 1 shard | spike | 484–543 (491) | 499–737 (625) | 136–148 (mean 143) |
-| 1 shard | sustained | 484–496 (491) | 496–703 (595) | 140–149 (mean 145) |
-| migration | spike | 499–971 (889) | 746–975 (945) | 103–138 (mean 115) |
-| migration | sustained | 498–945 (919) | 734–981 (954) | 104–141 (mean 117) |
-| migration | gradual | 496–961 (956) | 654–984 (973) | — (load ends inside it) |
-| 2 shards | spike | 418–441 (430) | 474–488 (486) | 126–152 (mean 147) |
-| 2 shards | sustained | 414–468 (441) | 482–499 (490) | 120–151 (mean 147) |
+| Phase | Profile | Window (UTC) | get p99 | put p99 | Throughput |
+|---|---|---|---|---|---|
+| 1 shard | spike | 21:37:15–21:41:15 | 484–543 (491) | 499–737 (625) | 136–148 (mean 142) |
+| 1 shard | sustained | 22:31:45–22:35:00 | 484–496 (491) | 496–703 (595) | 140–149 (mean 145) |
+| migration | spike | 21:41:45–21:43:45 | 499–971 (889) | 746–975 (945) | 103–138 (mean 115) |
+| migration | sustained | 22:35:15–22:37:30 | 498–945 (919) | 734–981 (954) | 104–141 (mean 117) |
+| migration | gradual | 21:04:00–21:06:15 | 496–961 (956) | 654–984 (973) | — (load ends inside it) |
+| 2 shards | spike | 21:44:45–21:46:30 | 418–441 (430) | 474–488 (486) | 126–152 (mean 147) |
+| 2 shards | sustained | 22:38:15–22:51:00 | 414–468 (441) | 482–499 (490) | 120–151 (mean 147) |
 
 - No flapping: on 2 shards p99 stayed above 75 ms, so scale-down waited for the load to stop; on 1 shard p99 never dropped below 150 ms under load.
 - Thresholds checked as ADR-0019 asks: 1 thread p99 21.6–24.1 ms (< 75), 32 threads 680–728 ms (> 150).
@@ -94,7 +100,7 @@ Workload A. M2: 2 shards × 1 replica, 200 000 ops per run ([M2 benchmark](../m2
 
 - Throughput −51…−59 % and p99 ×1.3–3 against M2 at every thread count. Most of it predates M5: N=3 replication with W2/R2 (M3: −33…−60 %), then JWT, metrics and JSON logs on every request (M4). M5 adds 1-shard operation below the threshold, and the migration hump.
 - A spike is served on 1 shard for ~4 min (window + boot), then at ~2× p99 for ~2 min of migration, before shard-2 helps at all.
-- Shard-2 helps little: −10…−20 % p99, throughput flat. Adding shards cannot beat one coordinator process; the M2 "watch: throughput vs number of coordinators" item still stands.
+- Shard-2 helps little: −10…−22 % p99, throughput flat. Adding shards cannot beat one coordinator process; the M2 "watch: throughput vs number of coordinators" item still stands.
 
 **Where we won**
 

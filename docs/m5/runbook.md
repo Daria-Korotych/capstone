@@ -22,7 +22,7 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
 
 ## Stuck migration
 
-- **Means:** `migration.state` is `failed`, or `running` for much longer than expected (idle: 5 s for 5 000 keys; 32 YCSB threads: ~2 min for ~52 000 keys, [benchmark](benchmark.md)). The controller stops on `failed` and waits for a person.
+- **Means:** `migration.state` is `failed`, or `running` for much longer than expected (idle: 5 s for 2 494 keys; no load: 53 s for 52 597; 32 YCSB threads: ~2 min 10 s for ~52 600, [migrations](evidence/bench/migrations.md)). The controller stops on `failed` and waits for a person.
 - **Safe meanwhile:** `previous` is kept, so reads still fall back to the old owner; writes go to the new owner. Nothing is terminated.
 - **Confirm:**
   1. `ring`: `error` names the cause, usually `<shard>: no alive leader` or a 503 after 3 retries.
@@ -70,7 +70,7 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
 ## Proposal stuck in `executing`
 
 - **Means:** `approve.sh` crashed or was killed between running the action and writing the result. A second `approve.sh` refuses it: `proposal <id> is already executing`.
-- **Do:** find out what really happened (`ring`, `shard2.sh status`, the controller log), then edit `~/.cache/kv/proposals/<id>.json` by hand: set `status` to `executed` or `failed` and add `"result": "manual reset"`. For a new attempt ask the agent for a fresh proposal; never reset to `proposed`.
+- **Do:** find out what really happened (`ring`, `shard2.sh status`, the controller log), then edit `~/.cache/kv/proposals/<id>.json` by hand: set `status` to `executed` or `failed`, set `result` to the action's exit code (integer, 0 = ok) if known, and add a separate `"note": "manual reset: <why>"`. For a new attempt ask the agent for a fresh proposal; never reset to `proposed`.
 
 ## Laptop calls time out
 
@@ -97,8 +97,8 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
 | 1 | Metrics for stateful vs stateless | Stateless: CPU, RPS. Stateful: latency and data size, because scaling moves data. We scale on p99 (the M4 SLI), not CPU | [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md) |
 | 2 | Rebalancing difficulties and how to reduce impact | Write races with the copy, deleted keys resurrecting, reads before the key arrives. Background copy with original HLC + LWW, tombstones in the scan, fallback reads, purge only after `idle`. Measured: p99 ~2× for ~2 min under 32 threads, 0 errors | [ADR-0020](../adr/0020-rebalancing-algorithm.md), [benchmark](benchmark.md) |
 | 3 | How consistent hashing limits movement | 1 → 2 moved 2 494 of 5 001 keys (idle) and 52 597 of 105 001 (ops demo): ~½, not all | [ADR-0006](../adr/0006-hash-function-and-vnodes.md), [sizes.md](evidence/rebalance/sizes.md), [panel 6](evidence/grafana/panel-6-keys-per-replica.png), [ops-demo](evidence/ops-demo.md) |
-| 4 | Horizontal vs vertical | Horizontal: shards, with key migration and a 9-EC2 cap. Vertical is out of scope (`m5.large` refused in the sandbox). Measured: a second shard cut p99 only 10–20 %, the coordinator is the limit, so the next step would be vertical or more coordinators | [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md), [benchmark](benchmark.md) |
+| 4 | Horizontal vs vertical | Horizontal: shards, with key migration and a 9-EC2 cap. Vertical is out of scope (`m5.large` refused in the sandbox). Measured: a second shard cut p99 only 10–22 %, consistent with the coordinator being the limit, so the next step would be vertical or more coordinators | [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md), [benchmark](benchmark.md) |
 | 5 | Risks of aggressive scale-down | Flapping, keys moving back and forth, data loss if terminated before drain. Guard: 10 min below 75 ms, 5 min cooldown, drain before terminate. Measured: no flapping in 3 profiles | [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md), [benchmark](benchmark.md) |
 | 6 | Zero downtime on add / remove | Writes never stop, reads fall back to the old owner. 0 YCSB errors through 3 migrations under load; 5 000 / 5 000 keys read back after 1 → 2 → 1 | [ADR-0020](../adr/0020-rebalancing-algorithm.md), [benchmark](benchmark.md), [sizes.md](evidence/rebalance/sizes.md) |
 | 7 | What the agent proposes and why behind approval | `scale_up`, `scale_down`, `rebalance`, `none` with cited PromQL. No KV token, no execution; `approve.sh` re-checks evidence and asks a person, because metrics are untrusted input and the agent cannot see everything (it once proposed `none` correctly while a leader was down) | [ADR-0021](../adr/0021-ops-agent-autonomy.md), [ops-demo](evidence/ops-demo.md) |
-| 8 | Comparison with M2 | Throughput −51…−59 %, p99 ×1.3–3, 0 errors; most of the cost is M3 replication and M4 auth/observability; shard-2 adds little because one coordinator is the bottleneck | [benchmark](benchmark.md#comparison-with-m2-control-question-8) |
+| 8 | Comparison with M2 | Throughput −51…−59 %, p99 ×1.3–3, 0 errors; most of the cost is M3 replication and M4 auth/observability; shard-2 adds little, consistent with one coordinator being the bottleneck | [benchmark](benchmark.md#comparison-with-m2-control-question-8) |
