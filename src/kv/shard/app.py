@@ -177,12 +177,15 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
             return JSONResponse({"error": "not_found"}, status_code=404)
         return entry.to_json()
 
-    def not_writable() -> JSONResponse | None:
-        if settings.replica_role != "leader":
-            return JSONResponse({"error": "not_leader"}, status_code=CONFLICT)
+    def recovering() -> JSONResponse | None:
         if not replica.ready:
             return JSONResponse({"error": "leader_recovering"}, status_code=UNAVAILABLE)
         return None
+
+    def not_writable() -> JSONResponse | None:
+        if settings.replica_role != "leader":
+            return JSONResponse({"error": "not_leader"}, status_code=CONFLICT)
+        return recovering()
 
     async def write(op, table: str, pk: str, sk: str | None, item: dict | None, w: int):
         """Returns (entry, is_new) or the error response to send instead."""
@@ -251,6 +254,9 @@ def create_shard_app(settings: Settings, client: httpx.AsyncClient | None = None
         after: str | None = None,
         limit: Annotated[int, Query(ge=1)] = DEFAULT_SCAN_LIMIT,
     ):
+        # Before recovery a leader may miss acknowledged writes: a migration would lose them.
+        if refusal := recovering():
+            return refusal
         try:
             start = decode_cursor(after) if after else None
         except ValueError:

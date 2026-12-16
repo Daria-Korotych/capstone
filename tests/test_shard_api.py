@@ -169,6 +169,7 @@ def test_version_endpoint(client):
 
 
 UNPROCESSABLE = 422
+UNAVAILABLE = 503
 EMPTY_SK = ""
 
 
@@ -222,3 +223,10 @@ def test_import_treats_empty_sk_as_absent(leader_app):
     assert response.json() == {"copied": 1, "skipped": 0}
     body = leader_app.get("/internal/scan").json()
     assert [(e["pk"], e["sk"], e["hlc"]) for e in body["entries"]] == [("k1", None, 2)]
+
+
+def test_scan_on_a_recovering_leader_is_503(leader_app):
+    leader_app.app.state.replica.ready = False
+    response = leader_app.get("/internal/scan")
+    assert response.status_code == UNAVAILABLE
+    assert response.json() == {"error": "leader_recovering"}
