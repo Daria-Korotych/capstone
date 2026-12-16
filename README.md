@@ -146,7 +146,7 @@ scripts/m5/approve.sh <proposal-id>      # re-checks the evidence on live Promet
 - Explicit ring (`GET/PUT /ring`, state in `/data/ring.json`); keys move in the background with their original HLC under LWW, reads ask both owners and take the newest, then purge: [ADR-0020](docs/adr/0020-rebalancing-algorithm.md). 1 → 2 → 1 with 5 000 keys read back clean: [sizes](docs/m5/evidence/rebalance/sizes.md).
 - `/version` on every node, `version` in `/health` and heartbeats, migration state in `/health`; `verify-app.sh` checks every ring replica against the deployed SHA. Dashboard panels 7 (shards and migration over p99) and 8 (migration progress).
 - Ops agent proposes, a person approves: [ADR-0021](docs/adr/0021-ops-agent-autonomy.md), [demo](docs/m5/evidence/ops-demo.md).
-- YCSB with autoscaling, 0 errors through 3 migrations under load; the second shard barely lowers p99, consistent with the single coordinator being the bottleneck: [benchmark](docs/m5/benchmark.md). Failure handling: [runbook](docs/m5/runbook.md). AI critique: [docs/m5/ai-critique.md](docs/m5/ai-critique.md). OpenSpec change: [openspec/changes/m5-autoscaling-rebalancing](openspec/changes/m5-autoscaling-rebalancing).
+- YCSB with autoscaling, 0 errors through 3 migrations under load; the second shard barely lowers p99, consistent with the single coordinator being the bottleneck: [benchmark](docs/m5/benchmark.md). Failure handling: [runbook](docs/m5/runbook.md). AI critique: [docs/m5/ai-critique.md](docs/m5/ai-critique.md). OpenSpec change: [openspec/changes/archive/2026-12-16-m5-autoscaling-rebalancing](openspec/changes/archive/2026-12-16-m5-autoscaling-rebalancing).
 - `scripts/m3/*` and `scripts/m4/*` demo and bench scripts still name shard-2 hosts from the fixed 7-instance layout: they are historical and may fail while shard-2 is scaled to 0.
 
 ## What changed in M4
@@ -157,7 +157,7 @@ scripts/m5/approve.sh <proposal-id>      # re-checks the evidence on live Promet
 - Versions are HLC, conflicts resolve by LWW on `(hlc, replica_id)`: [ADR-0017](docs/adr/0017-hlc-and-lww.md).
 - `/tables/*` needs an Ed25519 JWT with scopes; MCP server with 4 tools, agent token without `delete`: [ADR-0018](docs/adr/0018-agent-boundaries-mcp.md). MCP demo in Claude Code, all 4 spec steps: [docs/m4/evidence/mcp-demo.md](docs/m4/evidence/mcp-demo.md).
 - Reads fall back to the next replica on a transport error; internal HTTP pool 40 instead of 128, measured: [ADR-0016](docs/adr/0016-observability-stack.md#розмір-пулу-зєднань-r9a).
-- AI critique and the three M3 items still open: [docs/m4/ai-critique.md](docs/m4/ai-critique.md). OpenSpec change: [openspec/changes/m4-observability-mcp](openspec/changes/m4-observability-mcp).
+- AI critique and the three M3 items still open: [docs/m4/ai-critique.md](docs/m4/ai-critique.md). OpenSpec change: [openspec/changes/archive/2026-12-16-m4-observability-mcp](openspec/changes/archive/2026-12-16-m4-observability-mcp).
 
 ## What changed in M3
 
