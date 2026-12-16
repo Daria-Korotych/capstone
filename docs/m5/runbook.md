@@ -23,7 +23,7 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
 ## Stuck migration
 
 - **Means:** `migration.state` is `failed`, or `running` for much longer than expected (idle: 5 s for 2 494 keys; no load: 53 s for 52 597; 32 YCSB threads: ~2 min 10 s for ~52 600, [migrations](evidence/bench/migrations.md)). The controller stops on `failed` and waits for a person.
-- **Safe meanwhile:** `previous` is kept, so reads still fall back to the old owner; writes go to the new owner. Nothing is terminated.
+- **Safe meanwhile:** `previous` is kept, so a key whose owner changed is read from both owners and the newest version wins (503 if either shard has no read quorum); writes go to the new owner. Nothing is terminated.
 - **Confirm:**
   1. `ring`: `error` names the cause, usually `<shard>: no alive leader` or a 503 after 3 retries.
   2. `curl -s "$KV_URL/shards" | jq '.[] | {shard_id, replicas: [.replicas[] | {replica_id, role, alive}]}'`: every shard in `previous ∪ shards` needs an alive leader.
@@ -33,6 +33,7 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
   1. Bring the missing leader back: `ec2_ssh kv-dev-<shard>-r1 sudo /usr/local/bin/kv-run`. Never scale shard-2 to 0 while it is in `previous` or `shards`: it may hold the only copy of half the keys.
   2. Rerun the same ring: `python -m kv.autoscaler --do rebalance` (or via the agent: a `rebalance` proposal, then `scripts/m5/approve.sh <id>`). Copying is idempotent: already moved keys come back as `skipped`.
   3. If the failed action was a scale-down, finish it with `python -m kv.autoscaler --do scale_down` once `ring` shows `idle`.
+  4. Giving up a failed scale-up: `--do scale_down` directly. It drains what shard-2 accepted meanwhile and terminates nothing if the drain fails.
 - Demo of this exact path (leader stopped mid scale-down, `none`, then `rebalance`): [evidence/ops-demo.md](evidence/ops-demo.md), rows 2–3b.
 
 ## PUT /ring answers 409
@@ -80,7 +81,16 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
 
 ## Deploy
 
-- **Scale down to 1 shard before any deploy.** `deploy-app.sh` refuses while shard-2 is in the ring; the CI deploy runs with `FORCE_RESET=1` (its runner cannot reach the coordinator first), so a CI deploy at 2 shards silently loses shard-2's keys. Run `python -m kv.autoscaler --do scale_down` first.
+- **Scale down to 1 shard before any deploy.** `deploy-app.sh` refuses unless `/health` shows `ring` `["shard-1"]` and `migration` `idle`:
+
+| It says | Do |
+|---|---|
+| migration is running | wait for `idle`, retry |
+| drain first (ring has shard-2, or migration `failed`) | `python -m kv.autoscaler --do scale_down`; if it fails: [Stuck migration](#stuck-migration) |
+| no migration state | the running image predates the check: drain, then delete `kv-monitoring` and `kv-app` once |
+| cannot read the ring | fix access, or `FORCE_RESET=1` and lose shard-2's keys. It overrides nothing else |
+
+- **The CI deploy is not protected.** It runs with `FORCE_RESET=1` (its runner cannot reach the coordinator first), so at 2 shards it silently loses shard-2's keys. Scale down first.
 - **Stop the controller during a deploy.** A `--loop` running against a stack being replaced would act on half-built state.
 - **First M5 deploy over an M4 `kv-app`:** `deploy-app.sh` refuses (`must output 3 Shard2AsgNames`). Delete the stacks by hand once (`kv-monitoring`, then `kv-app`): CloudFormation would otherwise create the replacements before deleting the 7 old instances and hit the 9-instance cap.
 - Delete `kv-bench` before a deploy: at 1 shard a deploy already uses 5 + 4 replacements = 9.
@@ -95,10 +105,10 @@ source scripts/m3/ec2-ssh.sh; trap ec2_ssh_close EXIT   # ec2_ssh <Name tag> <co
 | # | Question | Answer | Where |
 |---|---|---|---|
 | 1 | Metrics for stateful vs stateless | Stateless: CPU, RPS. Stateful: latency and data size, because scaling moves data. We scale on p99 (the M4 SLI), not CPU | [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md) |
-| 2 | Rebalancing difficulties and how to reduce impact | Write races with the copy, deleted keys resurrecting, reads before the key arrives. Background copy with original HLC + LWW, tombstones in the scan, fallback reads, purge only after `idle`. Measured: p99 ~2× for ~2 min under 32 threads, 0 errors | [ADR-0020](../adr/0020-rebalancing-algorithm.md), [benchmark](benchmark.md) |
+| 2 | Rebalancing difficulties and how to reduce impact | Write races with the copy, deleted keys resurrecting, reads before the key arrives. Background copy with original HLC + LWW, tombstones in the scan, reads from both owners, purge only after `idle`. Measured: p99 ~2× for ~2 min under 32 threads, 0 errors | [ADR-0020](../adr/0020-rebalancing-algorithm.md), [benchmark](benchmark.md) |
 | 3 | How consistent hashing limits movement | 1 → 2 moved 2 494 of 5 001 keys (idle) and 52 597 of 105 001 (ops demo): ~½, not all | [ADR-0006](../adr/0006-hash-function-and-vnodes.md), [sizes.md](evidence/rebalance/sizes.md), [panel 6](evidence/grafana/panel-6-keys-per-replica.png), [ops-demo](evidence/ops-demo.md) |
 | 4 | Horizontal vs vertical | Horizontal: shards, with key migration and a 9-EC2 cap. Vertical is out of scope (`m5.large` refused in the sandbox). Measured: a second shard cut p99 only 10–22 %, consistent with the coordinator being the limit, so the next step would be vertical or more coordinators | [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md), [benchmark](benchmark.md) |
 | 5 | Risks of aggressive scale-down | Flapping, keys moving back and forth, data loss if terminated before drain. Guard: 10 min below 75 ms, 5 min cooldown, drain before terminate. Measured: no flapping in 3 profiles | [ADR-0019](../adr/0019-scaling-metric-and-thresholds.md), [benchmark](benchmark.md) |
-| 6 | Zero downtime on add / remove | Writes never stop, reads fall back to the old owner. 0 YCSB errors through 3 migrations under load; 5 000 / 5 000 keys read back after 1 → 2 → 1 | [ADR-0020](../adr/0020-rebalancing-algorithm.md), [benchmark](benchmark.md), [sizes.md](evidence/rebalance/sizes.md) |
+| 6 | Zero downtime on add / remove | Writes never stop, reads ask both owners. 0 YCSB errors through 3 migrations under load; 5 000 / 5 000 keys read back after 1 → 2 → 1 | [ADR-0020](../adr/0020-rebalancing-algorithm.md), [benchmark](benchmark.md), [sizes.md](evidence/rebalance/sizes.md) |
 | 7 | What the agent proposes and why behind approval | `scale_up`, `scale_down`, `rebalance`, `none` with cited PromQL. No KV token, no execution; `approve.sh` re-checks evidence and asks a person, because metrics are untrusted input and the agent cannot see everything (it once proposed `none` correctly while a leader was down) | [ADR-0021](../adr/0021-ops-agent-autonomy.md), [ops-demo](evidence/ops-demo.md) |
 | 8 | Comparison with M2 | Throughput −51…−59 %, p99 ×1.3–3, 0 errors; most of the cost is M3 replication and M4 auth/observability; shard-2 adds little, consistent with one coordinator being the bottleneck | [benchmark](benchmark.md#comparison-with-m2-control-question-8) |

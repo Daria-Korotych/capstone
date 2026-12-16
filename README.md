@@ -143,8 +143,8 @@ scripts/m5/approve.sh <proposal-id>      # re-checks the evidence on live Promet
 ## What changed in M5
 
 - Shards scale 1 ↔ 2 on p99: shard-2 is 3 Auto Scaling groups (min 0, max 1) driven by `python -m kv.autoscaler` on the laptop; drain before terminate; deploy resets to 1 shard: [ADR-0019](docs/adr/0019-scaling-metric-and-thresholds.md).
-- Explicit ring (`GET/PUT /ring`, state in `/data/ring.json`); keys move in the background with their original HLC under LWW, reads fall back to the old owner, then purge: [ADR-0020](docs/adr/0020-rebalancing-algorithm.md). 1 → 2 → 1 with 5 000 keys read back clean: [sizes](docs/m5/evidence/rebalance/sizes.md).
-- `/version` on every node, `version` in `/health` and heartbeats; `verify-app.sh` checks every ring replica against the deployed SHA. Dashboard panels 7 (shards and migration over p99) and 8 (migration progress).
+- Explicit ring (`GET/PUT /ring`, state in `/data/ring.json`); keys move in the background with their original HLC under LWW, reads ask both owners and take the newest, then purge: [ADR-0020](docs/adr/0020-rebalancing-algorithm.md). 1 → 2 → 1 with 5 000 keys read back clean: [sizes](docs/m5/evidence/rebalance/sizes.md).
+- `/version` on every node, `version` in `/health` and heartbeats, migration state in `/health`; `verify-app.sh` checks every ring replica against the deployed SHA. Dashboard panels 7 (shards and migration over p99) and 8 (migration progress).
 - Ops agent proposes, a person approves: [ADR-0021](docs/adr/0021-ops-agent-autonomy.md), [demo](docs/m5/evidence/ops-demo.md).
 - YCSB with autoscaling, 0 errors through 3 migrations under load; the second shard barely lowers p99, consistent with the single coordinator being the bottleneck: [benchmark](docs/m5/benchmark.md). Failure handling: [runbook](docs/m5/runbook.md). AI critique: [docs/m5/ai-critique.md](docs/m5/ai-critique.md). OpenSpec change: [openspec/changes/m5-autoscaling-rebalancing](openspec/changes/m5-autoscaling-rebalancing).
 - `scripts/m3/*` and `scripts/m4/*` demo and bench scripts still name shard-2 hosts from the fixed 7-instance layout: they are historical and may fail while shard-2 is scaled to 0.

@@ -4,7 +4,9 @@ M5 was built task by task by AI implementers, each task reviewed by a separate A
 
 ## Verdict
 
-- Every data-safety mistake below was caught before the sandbox: 8 by independent review, 2 flagged by the implementer, each settled by a controller ruling. The anti-goal "no key loss" decided every ruling where it conflicted with the plan's literal wording.
+- **Not every data-safety mistake was caught before the sandbox.** Rows 1–10 were, by per-task review or the implementer. Rows 14–16 were not: the final whole-branch review found them after the session. Their fixes are covered by in-process tests and were not re-run in AWS.
+- Per-task review missed them because each one spans tasks: ring state + controller, purge + replica restart + read path, deploy script + migration state. Row 14 is a hole in the fix for row 1.
+- The anti-goal "no key loss" decided every ruling where it conflicted with the plan's literal wording.
 - Review could not catch what only a real network shows: 2 controller bugs surfaced in the sandbox, and both fixes first blamed the wrong cause.
 - The biggest design risk was in the spec and came true: the second shard barely lowers p99, consistent with one coordinator being the bottleneck ([benchmark](benchmark.md)).
 
@@ -25,6 +27,9 @@ M5 was built task by task by AI implementers, each task reviewed by a separate A
 | 11 | One `ConnectTimeout` during `scale_up` under 32 threads killed the action after shard-2 was already up; ring stayed at 1, shard-2 left running | sandbox, first gradual run | retry transport errors within the action deadline (`d5aaea1`) |
 | 12 | Every observation error reset the policy windows; with a drop every 2–9 min the 10 min scale-down window never completed (spike profile scaled down by hand) | sandbox, spike run | retry observation 3× within a tick (`280d5c2`) |
 | 13 | Both sandbox fixes diagnosed "the single coordinator drops connects". The main cause was the operator's public IP rotating between addresses of the provider's pool, while SGs allow one deploy-time /32 | the operator, after the session | diagnosis corrected in [benchmark](benchmark.md#caveats) and the [runbook](runbook.md#laptop-calls-time-out); the retries stay (they are correct either way) |
+| 14 | `previous` was kept after a failure for any new set, not only a retry: failed scale-up, then scale-down never scanned shard-2, went `idle`, and the controller would terminate it with acknowledged writes | final whole-branch review, Critical, after the sandbox | keep `previous` only for the same set, else drain the failed set (`3e0c187`) |
+| 15 | Reads trusted any copy on the new owner. Purge clears memory only, so a restarted replica could serve an old value or a deleted key; a migration ending between the two reads gave a false 404 | final whole-branch review, after the sandbox | read previous, then new, newest by LWW wins (`3e0c187`) |
+| 16 | Deploy guard checked only the ring, which is `["shard-1"]` from the first moment of a scale-down: a deploy could drop keys of a running or failed drain | final whole-branch review, after the sandbox | `/health` reports `migration`, deploy needs `idle` (`88c6bf4`) |
 
 Process slips, not product bugs:
 
@@ -39,7 +44,7 @@ Process slips, not product bugs:
 | Crash between `executing` and the final save leaves a proposal stuck | Open; manual reset in the [runbook](runbook.md#proposal-stuck-in-executing) | `src/kv/autoscaler/approve.py` |
 | Two proposals for the same action in the same second collide; the second needs a retry | Open | `src/kv/opsmcp/server.py` |
 | Action retries cover transport errors only; a 5xx `HTTPStatusError` still fails the action | Open (fails safe: stop, no termination) | `src/kv/autoscaler/actions.py` |
-| Import fsyncs per entry under the write lock | Open (perf; migration ~2 min under load) | `src/kv/shard/replica.py` |
+| Import appends entries one by one under the write lock (`flush` only: `KV_LOG_FSYNC` is off by default) | Open (perf; its share of the ~2 min migration is not measured) | `src/kv/shard/replica.py` |
 | Coordinator shutdown cancels the migrator without awaiting it | Open (the rerun on restart is idempotent) | `src/kv/coordinator/` |
 | M3 carry-overs: offset reuse after a leader crash, read repair outside the log, catch-up inside the heartbeat loop | **Still open**, unchanged since [M4 critique](../m4/ai-critique.md). | `src/kv/shard/replica.py`, `src/kv/shard/heartbeat.py` |
 

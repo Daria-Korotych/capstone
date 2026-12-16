@@ -66,7 +66,8 @@ flowchart TB
 
 - `GET /ring` → `{shards, previous, migration: {state, copied, skipped, total, started_at, finished_at, error}}`. `PUT /ring {shards}` → 202; 409 while a migration (or its purge) runs; 400 for an empty set or a shard without a live leader and 3 live replicas. Scope `admin`.
 - Heartbeats no longer add a shard to the ring. Start: `KV_RING_SHARDS=shard-1`; state persists in `/data/ring.json`; a coordinator restart with `previous != null` reruns the migration (idempotent).
-- Writes go to the owner by `shards`. Reads go to the owner by `shards`; key absent there → owner by `previous`; tombstone → deleted, no fallback.
+- Writes go to the owner by `shards`. While `previous` is set, a key whose owner changed is read from the owner by `previous`, then from the owner by `shards`; the newest version by LWW wins, tombstones included. Either shard without a read quorum → 503.
+- After `failed`, the same set is a retry and keeps `previous`; any other set makes the failed set the new `previous`, because it already holds acknowledged writes.
 
 ```mermaid
 sequenceDiagram
@@ -89,8 +90,8 @@ sequenceDiagram
     A->>C: GET /ring until idle (≤ 30 min)
 ```
 
-- Scale-down is the same procedure in reverse, then `set-desired-capacity 0`, wait for termination, `DELETE /shards/shard-2`. Termination never happens before `idle`.
-- Failure (no leader, 503 after 3 retries) → `failed`, `previous` kept, fallback reads keep working; the controller stops and waits for a person; retry = `rebalance` (same set).
+- Scale-down is the same procedure in reverse, then `set-desired-capacity 0`, wait for termination, `DELETE /shards/shard-2`. Termination never happens before `idle`; `deploy-app.sh` checks the same through `migration` in `/health`.
+- Failure (no leader, 503 after 3 retries) → `failed`, `previous` kept, reads keep asking both owners; the controller stops and waits for a person; retry = `rebalance` (same set).
 
 ## Autoscaler
 
@@ -113,7 +114,8 @@ sequenceDiagram
 
 | To | Port | Allowed from | Auth |
 |---|---|---|---|
-| coordinator `GET/PUT /ring`, `DELETE /shards/{id}` | 8080 | `OperatorCidr`, `CiCidr` | JWT scope `admin` |
+| coordinator `GET/PUT /ring` | 8080 | `OperatorCidr`, `CiCidr` | JWT scope `admin` |
+| coordinator `DELETE /shards/{id}` | 8080 | `OperatorCidr`, `CiCidr`, shard SG | none (SG only, like the rest of `/shards`) |
 | coordinator and replicas `/version` | 8080 / 8081 | as `/health` | none (SG only) |
 | replicas `/internal/scan`, `/internal/import`, `/internal/purge` | 8081 | coordinator SG, shard SG | none (SG only) |
 | AWS Auto Scaling API | — | laptop | sandbox session credentials |

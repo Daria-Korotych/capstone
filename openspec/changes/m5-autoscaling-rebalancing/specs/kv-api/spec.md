@@ -17,7 +17,7 @@ Coordinator і кожна репліка SHALL віддавати `GET /version`
 ## MODIFIED Requirements
 
 ### Requirement: Coordinator reports health and mode
-`GET /health` SHALL повертати 200 з `{status, mode, shards, version}`, де `mode` — режим, заданий при старті змінною `KV_MODE` (`single` або `sharded`, за замовчуванням `sharded`); автоматичного переходу між режимами немає. `/health` на репліках SHALL також містити `version`.
+`GET /health` SHALL повертати 200 з `{status, mode, shards, version, ring, migration}`, де `ring` — шарди в кільці, `migration` — стан міграції (`idle`, `running`, `failed`), `mode` — режим, заданий при старті змінною `KV_MODE` (`single` або `sharded`, за замовчуванням `sharded`); автоматичного переходу між режимами немає. `/health` на репліках SHALL також містити `version`.
 
 #### Scenario: Single-node mode
 - **GIVEN** coordinator запущено з `KV_MODE=single`
@@ -28,3 +28,8 @@ Coordinator і кожна репліка SHALL віддавати `GET /version`
 - **GIVEN** працюючий вузол
 - **WHEN** надіслано `GET /health`
 - **THEN** відповідь містить `version`
+
+#### Scenario: Health carries migration state
+- **GIVEN** координатор, у якого остання міграція `failed`
+- **WHEN** надіслано `GET /health`
+- **THEN** `migration` дорівнює `failed`

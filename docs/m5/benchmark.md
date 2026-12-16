@@ -55,7 +55,7 @@ All 3 profiles in one view, times Europe/Warsaw (UTC+1):
 
 ## p99 and throughput at 32 threads, by phase
 
-Ranges (min–max) over the 15 s samples of `series/p99.csv` (coordinator-side p99, `rate[1m]`) and `series/throughput.csv` inside each UTC window; median in brackets. Windows skip the first ~45 s of load and the first minute after a migration, so `rate[1m]` does not mix phases.
+Ranges (min–max) over the 15 s samples of `series/p99.csv` (coordinator-side p99, `rate[1m]`) and `series/throughput.csv` inside each UTC window; median in brackets (upper median: the higher of the two middle samples when their count is even). Windows skip the first ~45 s of load and the first minute after a migration, so `rate[1m]` does not mix phases.
 
 | Phase | Profile | Window (UTC) | get p99 | put p99 | Throughput |
 |---|---|---|---|---|---|
@@ -109,6 +109,7 @@ Workload A. M2: 2 shards × 1 replica, 200 000 ops per run ([M2 benchmark](../m2
 
 ## Caveats
 
+- Measured with the old read rule (one read, previous owner only on a miss). Reads of moved keys now always ask both owners during a migration, so migration-phase get p99 may be higher. The final-review fixes were not re-run in AWS.
 - Part of the "unstable coordinator" signal was the network, not overload: the operator's public IP rotated between addresses of the provider's pool, and the security groups allow only the deploy-time /32 `OperatorCidr`, so laptop → coordinator calls timed out intermittently, even when idle. The commit messages of `d5aaea1` and `280d5c2` blame the coordinator; that diagnosis is only partly right. The throughput plateau above is measured from the bench host inside the VPC, so it is not affected.
 - One run per profile; differences under ~15 % are noise-level (M3 measured −14 % between two sessions of the same run).
 - No CPU metrics per host (no node_exporter, [ADR-0014](../adr/0014-metrics-and-sli.md)): "coordinator-bound" rests on the flat throughput with 2× the shard capacity and on M3's `docker stats`, not on a measurement in this session.

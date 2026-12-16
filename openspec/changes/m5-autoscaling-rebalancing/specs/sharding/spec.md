@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Heartbeat реєструє репліки, але не змінює кільце; читання під час міграції має fallback.
+Heartbeat реєструє репліки, але не змінює кільце; читання під час міграції питає обох власників.
 
 ## MODIFIED Requirements
 
@@ -30,7 +30,7 @@ Heartbeat реєструє репліки, але не змінює кільце
 - **THEN** шард є в `GET /shards`, але не в кільці (кільце змінює лише `PUT /ring`)
 
 ### Requirement: Writes and reads follow the ring
-Coordinator SHALL обирати шард кільцем `shards` і виконувати `PUT`, `DELETE` через лідера цього шарда з кворумом W, а `GET`, `HEAD` — з R живих реплік (див. `replication`); коди відповідей ті самі, що в single-node режимі, плюс 503 з `write_quorum_not_reached`, `leader_unavailable`, `leader_recovering`, `read_quorum_not_reached`. Під час міграції читання SHALL мати fallback на власника за `previous` (див. `rebalancing`).
+Coordinator SHALL обирати шард кільцем `shards` і виконувати `PUT`, `DELETE` через лідера цього шарда з кворумом W, а `GET`, `HEAD` — з R живих реплік (див. `replication`); коди відповідей ті самі, що в single-node режимі, плюс 503 з `write_quorum_not_reached`, `leader_unavailable`, `leader_recovering`, `read_quorum_not_reached`. Під час міграції читання ключа, що змінив власника, SHALL питати і власника за `previous` (див. `rebalancing`).
 
 #### Scenario: Round trip through a shard
 - **GIVEN** два шарди в кільці по 3 репліки

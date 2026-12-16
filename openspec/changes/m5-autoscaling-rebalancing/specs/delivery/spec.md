@@ -42,9 +42,14 @@ Shard-2 живе в ASG, якими керує лише контролер; де
 ## ADDED Requirements
 
 ### Requirement: Deploy is a reset within the instance limit
-`deploy-app.sh` і CI SHALL перед `cloudformation deploy` ставити 3 ASG shard-2 у 0 і чекати термінації; стек `kv-bench` SHALL бути видалений. Причина: CloudFormation створює заміну EC2 до видалення старого, тож на 1 шарді 5 + 4 заміни = 9. `verify-app.sh` SHALL перевіряти версію на shard-1 і coordinator та співставляти з задеплоєним SHA.
+`deploy-app.sh` і CI SHALL перед `cloudformation deploy` ставити 3 ASG shard-2 у 0 і чекати термінації; стек `kv-bench` SHALL бути видалений. Перед цим `deploy-app.sh` SHALL відмовити, якщо в `/health` координатора кільце не `[shard-1]` або `migration` не `idle` (поля немає = не `idle`). `FORCE_RESET=1` SHALL обходити лише координатор, який не відповідає. Причина: CloudFormation створює заміну EC2 до видалення старого, тож на 1 шарді 5 + 4 заміни = 9. `verify-app.sh` SHALL перевіряти версію на shard-1 і coordinator та співставляти з задеплоєним SHA.
 
 #### Scenario: Deploy stays within nine
-- **GIVEN** кластер з 2 шардами
+- **GIVEN** кільце `[shard-1]`, `migration = idle`, а 3 ASG shard-2 ще мають інстанси
 - **WHEN** запущено `deploy-app.sh`
 - **THEN** shard-2 зведено до 0 до `cloudformation deploy`, і одночасно живих EC2 не більше 9
+
+#### Scenario: Unfinished drain blocks the deploy
+- **GIVEN** кільце `[shard-1]`, а `migration` — `running` або `failed`
+- **WHEN** запущено `deploy-app.sh`
+- **THEN** відмова з підказкою, що робити, і жодної зміни в AWS

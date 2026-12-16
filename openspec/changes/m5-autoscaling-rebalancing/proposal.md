@@ -11,7 +11,7 @@
 
 1. Автоскейлінг 1 ↔ 2 шарди за p99 з M4 (не за CPU): контролер на ноутбуці оператора, shard-2 — три ASG (min 0, max 1).
 2. Явне членство в кільці (`GET/PUT /ring`), стан у `/data/ring.json`; heartbeat кільце не змінює.
-3. Фонова міграція ключів: копіювання з оригінальним HLC і LWW, читання з fallback на попереднього власника, purge після завершення.
+3. Фонова міграція ключів: копіювання з оригінальним HLC і LWW, читання з обох власників, purge після завершення.
 4. Ops-агент: Claude Code + MCP-сервер `kv.opsmcp` (лише читання + `propose_action`); виконує лише людина через `approve.sh`.
 5. `/version` на координаторі й шардах, `version` у `/health`.
 6. Панелі дашборда: активні шарди і міграція, прогрес міграції.
@@ -48,9 +48,9 @@
 
 ### Modified Capabilities
 
-- `sharding`: heartbeat більше не додає шард у кільце; читання з fallback під час міграції.
+- `sharding`: heartbeat більше не додає шард у кільце; читання з обох власників під час міграції.
 - `delivery`: shard-2 як 3 ASG, деплой = скидання, `KV_RING_SHARDS`.
-- `kv-api`: `/version`, `version` у `/health`.
+- `kv-api`: `/version`, `version` і `migration` у `/health`.
 
 ## Impact
 
