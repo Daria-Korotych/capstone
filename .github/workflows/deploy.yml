@@ -118,6 +118,8 @@ jobs:
         if: always() && steps.deploy.outcome != 'skipped'
         env:
           OPERATOR_CIDR: ${{ secrets.OPERATOR_CIDR }}
+          # The rule must go even when the coordinator is unreachable.
+          FORCE_RESET: "1"
         run: |
           # stdout carries CoordinatorUrl, which must not reach the public log.
           scripts/deploy-app.sh "$OWNER" "$IMAGE_TAG" >/dev/null

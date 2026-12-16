@@ -22,6 +22,7 @@ done
 
 SHARD2_ASGS=3
 INITIAL_RING='["shard-1"]'
+DRAIN="python -m kv.autoscaler --do scale_down"
 HEALTH_TIMEOUT_S=5
 
 outputs() { aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
@@ -54,12 +55,17 @@ if [ "$STATUS" = ROLLBACK_COMPLETE ]; then
 elif [ -n "$STATUS" ]; then
   # A pre-ASG stack still runs shard-2 as EC2, which CloudFormation would delete only after the replacements are up.
   asg_names
-  # Scaling shard-2 to 0 while it is in the ring would drop its keys: the autoscaler migrates them back first.
-  RING=$(curl -sf --max-time "$HEALTH_TIMEOUT_S" "$(outputs CoordinatorUrl)/health" | jq -c .ring) || RING=""
+  # Scaling shard-2 to 0 before its keys are migrated back would drop them. The ring is ["shard-1"] from the first moment of a drain, so the migration must be idle too.
+  HEALTH=$(curl -sf --max-time "$HEALTH_TIMEOUT_S" "$(outputs CoordinatorUrl)/health" | jq -r '"\(.migration) \(.ring | tojson)"') || HEALTH=""
+  read -r MIGRATION RING <<< "$HEALTH" || true
   if [ -z "$RING" ]; then
     [ "${FORCE_RESET:-0}" = 1 ] || { echo "cannot read the ring from the coordinator: set FORCE_RESET=1 to deploy anyway (shard-2 keys are lost)" >&2; exit 1; }
-  elif [ "$RING" != "$INITIAL_RING" ]; then
-    echo "ring is $RING, not $INITIAL_RING: drain first: python -m kv.autoscaler --do scale_down" >&2; exit 1
+  elif [ "$MIGRATION" = running ]; then
+    echo "ring is $RING and its migration is running: wait until /health shows migration idle, then retry" >&2; exit 1
+  elif [ "$MIGRATION" = null ]; then
+    echo "coordinator /health has no migration state (image older than this script): run $DRAIN, then delete the stacks kv-monitoring and $STACK once" >&2; exit 1
+  elif [ "$RING" != "$INITIAL_RING" ] || [ "$MIGRATION" != idle ]; then
+    echo "ring is $RING, migration $MIGRATION: need $INITIAL_RING and idle: drain first: $DRAIN (if it fails: docs/m5/runbook.md, Stuck migration)" >&2; exit 1
   fi
   "$DIR/m5/shard2.sh" down >&2
 fi
