@@ -1,8 +1,8 @@
 # Capstone
 
-A light DynamoDB-like key-value store for Cloud Architectures 2026/27. A coordinator routes table/item requests to 2 shards via a consistent-hashing ring; each shard is 3 replicas with a leader log and W/R quorum (Python 3.12 + FastAPI, one Docker image).
+A light DynamoDB-like key-value store for Cloud Architectures 2026/27. A coordinator routes table/item requests to 1–2 shards via a consistent-hashing ring with explicit membership, and an autoscaler adds or drains shard-2 on p99; each shard is 3 replicas with a leader log and W/R quorum (Python 3.12 + FastAPI, one Docker image).
 Runs on EC2 via CloudFormation in the AWS Academy sandbox; GitHub Actions does CI/CD.
-Docs: [architecture M4](docs/m4/architecture.md), [runbook](docs/m4/runbook.md), [architecture M3](docs/m3/architecture.md), [architecture M2](docs/m2/architecture.md), [API contract](api/openapi.yaml).
+Docs: [architecture M5](docs/m5/architecture.md), [runbook M5](docs/m5/runbook.md), [architecture M4](docs/m4/architecture.md), [runbook M4](docs/m4/runbook.md), [architecture M3](docs/m3/architecture.md), [architecture M2](docs/m2/architecture.md), [API contract](api/openapi.yaml).
 
 ## Prerequisites
 
@@ -36,7 +36,7 @@ Compose starts the coordinator and 6 replicas (2 shards × 3). Default quorum is
 
 ## Deploy
 
-App stack `kv-app` (`infra/app.yaml`, 7 instances: coordinator + 6 replicas), either way:
+App stack `kv-app` (`infra/app.yaml`: coordinator + 3 shard-1 replicas on EC2, shard-2 as 3 Auto Scaling groups at 0 after every deploy). Scale down to 1 shard and stop the autoscaler before any deploy ([runbook](docs/m5/runbook.md#deploy)). Either way:
 
 1. CI: `scripts/push-session-creds.sh`, then merge to `main` (deploys automatically) or run the "Deploy" workflow with an image SHA.
 2. Manual: `KV_JWT_PUBLIC_KEY=... scripts/deploy-app.sh <Owner> <ImageTag>`, then `scripts/deploy-monitoring.sh <Owner>` (stack `kv-monitoring`: Prometheus + Grafana on one `t3.small`, ports 3000/9090 open to your IP only; prints `GrafanaUrl`).
@@ -49,13 +49,15 @@ Redeploy `kv-monitoring` after every `kv-app` deploy (new coordinator IP; CI doe
 scripts/verify-network.sh   # 11 checks, expect 11 PASS
 scripts/verify-app.sh       # app stack checks, expect all PASS
 scripts/m3/demo-failover.sh aws <Owner>   # same demo against kv-app
-scripts/verify-monitoring.sh # 7 targets up, Grafana healthy, 3 alert rules loaded
-scripts/m4/trace.sh <trace_id>            # one request's log lines from all 7 hosts
+scripts/verify-monitoring.sh # 1 + 3 × ring shards targets up, Grafana healthy, 3 alert rules loaded
+scripts/m4/trace.sh <trace_id>            # one request's log lines from all hosts
 scripts/m4/demo-alerts.sh aws <Owner>     # needs KEEP_STACK=1 scripts/run-bench.sh <Owner> first
 scripts/m1/verify-iam.sh    # lints infra/iam.yaml and checks it against the IAM policy simulator, expect all PASS
 ```
 
 ## Benchmark
+
+M5: `scripts/m5/scaling-bench.sh <Owner> gradual|spike|sustained` with the autoscaler running in another terminal (each profile starts from 1 shard; `SKIP_LOAD=1` from the second profile on; delete `kv-bench` at the end). Then `scripts/m5/export-series.sh <profile> <start-utc> <end-utc>` writes p99, throughput and ring size as CSV. Analysis: [docs/m5/benchmark.md](docs/m5/benchmark.md).
 
 M4: `scripts/m4/pool-bench.sh <Owner>` (pool size 20 / 40 / 128 at t8 and t32); analysis in [ADR-0016](docs/adr/0016-observability-stack.md).
 
@@ -109,9 +111,43 @@ export KV_MCP_TOKEN=$(scripts/m4/issue-token.sh agent "read write" "agent_*" 360
 
 `.mcp.json` registers the server as `kv` for Claude Code; start Claude Code from the repo root with the venv active (`python` must import `kv`). Never paste the token into the repo.
 
+## Autoscaling and ops agent (M5)
+
+Autoscaler, on the laptop with the session credentials (`pip install -e '.[ops]'`; setup as in the [runbook](docs/m5/runbook.md#setup-for-every-section)):
+
+```sh
+export KV_URL=<kv-app CoordinatorUrl> KV_PROM_URL=<kv-monitoring PrometheusUrl>
+export KV_SHARD2_ASGS=<kv-app Shard2AsgNames>   # comma-separated
+export KV_TOKEN=$(scripts/m4/issue-token.sh autoscaler admin "*" 10800)   # 3 h, admin only
+python -m kv.autoscaler --loop                   # p99 every 30 s; up > 150 ms 2 min, down < 75 ms 10 min
+python -m kv.autoscaler --do scale_up|scale_down|rebalance   # one action now
+```
+
+- Decisions go to `docs/m5/evidence/autoscaler-<UTC>.jsonl` (`--log-file` to change). Stop `--loop` during a deploy and during the agent demo.
+- `scripts/m5/shard2.sh up|down|status` changes shard-2 capacity only, never the ring: `down` only after the ring is `[shard-1]`.
+
+Ops agent: Claude Code with `.claude/agents/ops.md` and the `kv-ops` MCP server from `.mcp.json` (read-only, no KV token):
+
+```sh
+export KV_PROM_URL=... KV_GRAFANA_URL=<kv-monitoring GrafanaUrl>   # KV_PROPOSALS_DIR defaults to ~/.cache/kv/proposals
+claude --agent ops                       # proposes scale_up / scale_down / rebalance / none with cited PromQL
+scripts/m5/approve.sh <proposal-id>      # re-checks the evidence on live Prometheus, asks y/N, runs autoscaler --do
+```
+
+`approve.sh` needs the autoscaler env above. Demo transcript: [docs/m5/evidence/ops-demo.md](docs/m5/evidence/ops-demo.md).
+
 ## CI
 
 `.github/workflows/ci.yml` runs ruff, pytest, cfn-lint, OpenAPI and OpenSpec validation, then builds the image and pushes `ghcr.io/daria-korotych/capstone:<sha>` on `main` or manual run (pushes touching only `*.md`, `docs/`, `openspec/` skip CI, so no deploy). After the first push, make the package public once: GitHub → Packages → capstone → Package settings → Change visibility.
+
+## What changed in M5
+
+- Shards scale 1 ↔ 2 on p99: shard-2 is 3 Auto Scaling groups (min 0, max 1) driven by `python -m kv.autoscaler` on the laptop; drain before terminate; deploy resets to 1 shard: [ADR-0019](docs/adr/0019-scaling-metric-and-thresholds.md).
+- Explicit ring (`GET/PUT /ring`, state in `/data/ring.json`); keys move in the background with their original HLC under LWW, reads fall back to the old owner, then purge: [ADR-0020](docs/adr/0020-rebalancing-algorithm.md). 1 → 2 → 1 with 5 000 keys read back clean: [sizes](docs/m5/evidence/rebalance/sizes.md).
+- `/version` on every node, `version` in `/health` and heartbeats; `verify-app.sh` checks every ring replica against the deployed SHA. Dashboard panels 7 (shards and migration over p99) and 8 (migration progress).
+- Ops agent proposes, a person approves: [ADR-0021](docs/adr/0021-ops-agent-autonomy.md), [demo](docs/m5/evidence/ops-demo.md).
+- YCSB with autoscaling, 0 errors through 3 migrations under load; the second shard barely lowers p99 because the single coordinator is the bottleneck: [benchmark](docs/m5/benchmark.md). Failure handling: [runbook](docs/m5/runbook.md). AI critique: [docs/m5/ai-critique.md](docs/m5/ai-critique.md). OpenSpec change: [openspec/changes/m5-autoscaling-rebalancing](openspec/changes/m5-autoscaling-rebalancing).
+- `scripts/m3/*` and `scripts/m4/*` demo and bench scripts still name shard-2 hosts from the fixed 7-instance layout: they are historical and may fail while shard-2 is scaled to 0.
 
 ## What changed in M4
 
