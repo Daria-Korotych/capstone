@@ -73,10 +73,15 @@ def check_evidence(prom: httpx.Client, evidence: list[dict]) -> list[Row]:
         try:
             live = live_value(prom, query)
         except (httpx.HTTPError, ValueError, KeyError, IndexError) as error:
-            print(f"query failed: {query}: {error}")
+            print(printable(f"query failed: {query}: {error}"))
             live = None
         rows.append((query, quoted, live, is_mismatch(quoted, live)))
     return rows
+
+
+def printable(text: object) -> str:
+    """Proposal text is untrusted: a terminal escape could hide a MISMATCH line."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in str(text))
 
 
 def show_number(value: float | None) -> str:
@@ -112,10 +117,10 @@ def approve(
         print(f"cannot read proposal {id}: {error}")
         return EXIT_REFUSED
     if proposal["status"] != STATUS_PROPOSED:
-        print(f"proposal {id} is already {proposal['status']}")
+        print(printable(f"proposal {id} is already {proposal['status']}"))
         return EXIT_REFUSED
     action = proposal["action"]
-    print(f"action: {action}\nreasoning: {proposal['reasoning']}")
+    print(f"action: {printable(action)}\nreasoning: {printable(proposal['reasoning'])}")
     with ExitStack() as stack:
         if prom is None:
             prom = stack.enter_context(
@@ -124,7 +129,7 @@ def approve(
         rows = check_evidence(prom, proposal["evidence"])
     for query, quoted, live, mismatch in rows:
         flag = f"  {MISMATCH_MARK}" if mismatch else ""
-        print(f"{query}: quoted {show_number(quoted)}, live {show_number(live)}{flag}")
+        print(f"{printable(query)}: quoted {show_number(quoted)}, live {show_number(live)}{flag}")
     if action == ACTION_NONE:
         print("action none is never executed")
         return EXIT_OK

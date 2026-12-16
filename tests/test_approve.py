@@ -26,6 +26,9 @@ OVER_20_PERCENT = "121"
 PROPOSAL_ID = "20260101T000000Z-scale_up"
 FAILED_EXIT = 3
 USER = "tester"
+# Cursor up + erase line, carriage return, C1 CSI, bidi override, and a forged extra line.
+HIDE = "\x1b[1A\x1b[2K\r\x9b2K\u202e\nup"
+HIDE_ESCAPED = r"\x1b[1A\x1b[2K\r\x9b2K\u202e\nup"
 
 
 def vector(*values: str) -> dict:
@@ -33,13 +36,20 @@ def vector(*values: str) -> dict:
     return {"status": "success", "data": {"resultType": "vector", "result": result}}
 
 
-def write_proposal(directory, action="scale_up", status="proposed", value=QUOTED) -> None:
+def write_proposal(
+    directory,
+    action="scale_up",
+    status="proposed",
+    value=QUOTED,
+    reasoning="p99 is high",
+    query=QUERY,
+) -> None:
     proposal = {
         "id": PROPOSAL_ID,
         "created_at": "2026-01-01T00:00:00Z",
         "action": action,
-        "reasoning": "p99 is high",
-        "evidence": [{"query": QUERY, "value": value}],
+        "reasoning": reasoning,
+        "evidence": [{"query": query, "value": value}],
         "status": status,
     }
     (directory / f"{PROPOSAL_ID}.json").write_text(json.dumps(proposal))
@@ -139,6 +149,23 @@ def test_mismatch_is_printed(tmp_path, prom, capsys):
     write_proposal(tmp_path)
     run_approve(tmp_path, prom[1], "n", Runner())
     assert "MISMATCH" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("live_status", [200, 500])  # 500 also prints "query failed"
+def test_control_characters_in_a_proposal_are_escaped(tmp_path, prom, capsys, live_status):
+    prom[0].get(QUERY_PATH).respond(live_status, json=vector(OVER_20_PERCENT))
+    write_proposal(tmp_path, action=f"none{HIDE}", reasoning=f"fine{HIDE}", query=f"{QUERY}{HIDE}")
+    run_approve(tmp_path, prom[1], "n", Runner())
+    out = capsys.readouterr().out
+    assert all(line.isprintable() for line in out.split("\n"))
+    assert f"fine{HIDE_ESCAPED}" in out and f"{QUERY}{HIDE_ESCAPED}: quoted" in out
+    assert "MISMATCH" in out
+
+
+def test_control_characters_in_a_status_are_escaped(tmp_path, prom, capsys):
+    write_proposal(tmp_path, status=f"executed{HIDE}")
+    assert run_approve(tmp_path, prom[1], "y", Runner()) == 1
+    assert f"executed{HIDE_ESCAPED}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
